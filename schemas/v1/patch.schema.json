@@ -1,0 +1,3208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "patch.schema.json",
+  "title": "Polykeel v1 · Patch request and result",
+  "description": "Validate one atomic request or its result. Payloads use the same local definitions as the scene and diagnostic schemas.",
+  "oneOf": [{"$ref": "#/$defs/PatchRequest"}, {"$ref": "#/$defs/PatchResult"}],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"},
+    "Vec2": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "Vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "Direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "not": {"const": [0, 0, 0]}},
+    "Quaternion": {
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 4,
+      "maxItems": 4,
+      "not": {"const": [0, 0, 0, 0]},
+      "description": "Rotation quaternion [x, y, z, w]."
+    },
+    "Bounds": {
+      "type": "object",
+      "required": ["min", "max"],
+      "properties": {"min": {"$ref": "#/$defs/Vec3"}, "max": {"$ref": "#/$defs/Vec3"}},
+      "additionalProperties": false
+    },
+    "Extensions": {"type": "object", "additionalProperties": true},
+    "AnchorRef": {
+      "type": "object",
+      "required": ["part", "anchor"],
+      "properties": {"part": {"$ref": "#/$defs/Id"}, "anchor": {"$ref": "#/$defs/Id"}},
+      "additionalProperties": false
+    },
+    "Transform": {
+      "type": "object",
+      "properties": {
+        "translation": {"$ref": "#/$defs/Vec3", "default": [0, 0, 0]},
+        "rotation_xyzw": {"$ref": "#/$defs/Quaternion", "default": [0, 0, 0, 1]},
+        "scale": {
+          "type": "array",
+          "items": {"type": "number", "not": {"const": 0}},
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [1, 1, 1]
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "Hash": {"type": "string", "pattern": "^blake3:[0-9a-f]{64}$"},
+    "Selector": {
+      "type": "object",
+      "required": ["domain", "where"],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "enum": ["part", "instance", "feature", "face_group", "face", "edge", "vertex", "anchor"]
+        },
+        "space": {"type": "string", "enum": ["local", "world"], "default": "local"},
+        "scope": {
+          "type": "object",
+          "properties": {
+            "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true},
+            "bounds": {"$ref": "#/$defs/Bounds"}
+          },
+          "additionalProperties": false
+        },
+        "where": {"$ref": "#/$defs/Where"},
+        "guard": {"$ref": "#/$defs/Guard"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Where": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["semantic"],
+          "properties": {"semantic": {"$ref": "#/$defs/Semantic"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["geometric"],
+          "properties": {"geometric": {"$ref": "#/$defs/Geometric"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["relational"],
+          "properties": {"relational": {"$ref": "#/$defs/Relational"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["and"],
+          "properties": {"and": {"type": "array", "items": {"$ref": "#/$defs/Where"}, "minItems": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["or"],
+          "properties": {"or": {"type": "array", "items": {"$ref": "#/$defs/Where"}, "minItems": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["not"],
+          "properties": {"not": {"$ref": "#/$defs/Where"}},
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Semantic": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "origin": {"type": "string", "minLength": 1},
+        "generated_by": {"$ref": "#/$defs/Id"},
+        "material": {"$ref": "#/$defs/Id"},
+        "face_group": {"$ref": "#/$defs/Id"}
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "Geometric": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "normal", "angle_deg"],
+          "properties": {
+            "kind": {"const": "normal_within"},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "angle_deg": {"type": "number", "minimum": 0, "maximum": 180}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "top"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "tolerance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"enum": ["boundary", "convex", "concave"]}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "cut_boundary"}, "tag": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "sharp"}, "min_angle_deg": {"type": "number", "minimum": 0, "maximum": 180}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "area"},
+            "min": {"type": "number", "minimum": 0},
+            "max": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false,
+          "minProperties": 2
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "length"},
+            "min": {"type": "number", "minimum": 0},
+            "max": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false,
+          "minProperties": 2
+        },
+        {
+          "type": "object",
+          "required": ["kind", "bounds"],
+          "properties": {
+            "kind": {"const": "bounds"},
+            "bounds": {"$ref": "#/$defs/Bounds"},
+            "mode": {"type": "string", "enum": ["inside", "intersects"]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "exposed"},
+            "direction": {"$ref": "#/$defs/Direction"},
+            "tolerance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "crease"},
+            "min": {"type": "number", "minimum": 0},
+            "max": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "uv_seam"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "hard_edge"}},
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Relational": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "supported_by"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "attached_to"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "adjacent_to"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]},
+            "tolerance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "inside"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target", "max_distance"],
+          "properties": {
+            "kind": {"const": "near"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]},
+            "max_distance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Guard": {
+      "type": "object",
+      "properties": {
+        "expected_count": {
+          "oneOf": [
+            {"type": "integer", "minimum": 0},
+            {
+              "type": "object",
+              "required": ["min", "max"],
+              "properties": {"min": {"type": "integer", "minimum": 0}, "max": {"type": "integer", "minimum": 0}},
+              "additionalProperties": false
+            }
+          ]
+        },
+        "min_mapping": {"type": "string", "enum": ["exact", "traced", "projected"]},
+        "allow_split": {"type": "boolean"},
+        "allow_merged": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "RoleTags": {
+      "type": "object",
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_.-]*$": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true}
+      },
+      "additionalProperties": false
+    },
+    "Path": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "points"],
+          "properties": {
+            "kind": {"const": "polyline"},
+            "points": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 2}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "points"],
+          "properties": {
+            "kind": {"const": "cubic_bezier"},
+            "points": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 4, "maxItems": 4}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "points"],
+          "properties": {
+            "kind": {"const": "catmull_rom"},
+            "points": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 3},
+            "closed": {"type": "boolean"},
+            "tension": {"type": "number", "minimum": 0, "maximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Node": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "min", "size"],
+          "properties": {
+            "op": {"const": "box"},
+            "min": {"$ref": "#/$defs/Vec3"},
+            "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3},
+            "chamfer": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "center", "axis", "radius", "height", "segments"],
+          "properties": {
+            "op": {"const": "cylinder"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "segments": {"type": "integer", "minimum": 3},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "center", "radius"],
+          "properties": {
+            "op": {"const": "sphere"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "segments": {"type": "integer", "minimum": 3},
+            "rings": {"type": "integer", "minimum": 2},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "center", "size"],
+          "properties": {
+            "op": {"const": "plane"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "normal": {"$ref": "#/$defs/Direction", "default": [0, 0, 1]},
+            "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+            "up_hint": {"$ref": "#/$defs/Direction"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "radius", "normal", "segments"],
+          "properties": {
+            "op": {"const": "disk"},
+            "center": {"$ref": "#/$defs/Vec3", "default": [0, 0, 0]},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "segments": {"type": "integer", "minimum": 3},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "outer"],
+          "properties": {
+            "op": {"const": "profile"},
+            "offset": {"type": "number"},
+            "fillet_radius": {"type": "number", "minimum": 0},
+            "outer": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/Vec2"},
+              "minItems": 3,
+              "description": "Outer loop in local XY, counterclockwise. Holes wind clockwise."
+            },
+            "holes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "points"],
+                "properties": {
+                  "id": {"$ref": "#/$defs/Id"},
+                  "points": {"type": "array", "items": {"$ref": "#/$defs/Vec2"}, "minItems": 3}
+                },
+                "additionalProperties": false
+              }
+            },
+            "bevel": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "mode", "inputs"],
+          "properties": {
+            "op": {"const": "profile_boolean"},
+            "mode": {"type": "string", "enum": ["union", "subtract", "intersect"]},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 2},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "profile", "depth"],
+          "properties": {
+            "op": {"const": "extrude"},
+            "profile": {"$ref": "#/$defs/Id"},
+            "depth": {"type": "number", "exclusiveMinimum": 0},
+            "direction": {"$ref": "#/$defs/Direction", "default": [0, 0, 1]},
+            "caps": {"type": "string", "enum": ["none", "start", "end", "both"]},
+            "chamfer": {"type": "number", "minimum": 0},
+            "tags_by_role": {"$ref": "#/$defs/RoleTags"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "profile_rh", "angle_deg", "segments", "mode"],
+          "properties": {
+            "op": {"const": "lathe"},
+            "profile_rh": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "prefixItems": [{"type": "number", "minimum": 0}, {"type": "number"}],
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 2,
+              "description": "Ordered [radius, height] samples. Only endpoints may touch the rotation axis."
+            },
+            "angle_deg": {"type": "number", "exclusiveMinimum": 0, "maximum": 360},
+            "segments": {"type": "integer", "minimum": 3},
+            "mode": {"type": "string", "enum": ["solid", "open"]},
+            "axis": {"$ref": "#/$defs/Direction", "default": [0, 1, 0]},
+            "caps": {"type": "string", "enum": ["none", "start", "end", "both"]},
+            "tags_by_role": {"$ref": "#/$defs/RoleTags"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "profile", "path", "frame"],
+          "properties": {
+            "op": {"const": "sweep"},
+            "profile": {"$ref": "#/$defs/Id"},
+            "path": {"$ref": "#/$defs/Path"},
+            "frame": {"const": "bishop"},
+            "up_hint": {"$ref": "#/$defs/Direction"},
+            "segments": {"type": "integer", "minimum": 1},
+            "caps": {"type": "string", "enum": ["none", "start", "end", "both"]},
+            "miter_limit": {"type": "number", "minimum": 1, "default": 4},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "mode", "thickness", "offset", "fill_rim"],
+          "properties": {
+            "op": {"const": "solidify"},
+            "input": {"$ref": "#/$defs/Id"},
+            "mode": {"type": "string", "enum": ["planar", "shell"]},
+            "thickness": {"type": "number", "exclusiveMinimum": 0},
+            "offset": {
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1,
+              "description": "Skin distances along the normal are (offset - 1) and (offset + 1) times half the thickness."
+            },
+            "fill_rim": {"type": "boolean"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "count", "step"],
+          "properties": {
+            "op": {"const": "linear_array"},
+            "input": {"$ref": "#/$defs/Id"},
+            "count": {"type": "integer", "minimum": 1},
+            "step": {"$ref": "#/$defs/Direction"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "center", "axis", "count", "angle_deg", "include_end"],
+          "properties": {
+            "op": {"const": "radial_array"},
+            "input": {"$ref": "#/$defs/Id"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "count": {"type": "integer", "minimum": 1},
+            "angle_deg": {"type": "number", "exclusiveMinimum": 0, "maximum": 360},
+            "include_end": {
+              "type": "boolean",
+              "description": "Include the last angle on a partial arc. A full turn never duplicates the first occurrence."
+            },
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "count", "step"],
+          "properties": {
+            "op": {"const": "grid_array"},
+            "input": {"$ref": "#/$defs/Id"},
+            "count": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 3, "maxItems": 3},
+            "step": {"$ref": "#/$defs/Vec3"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "normal", "point"],
+          "properties": {
+            "op": {"const": "mirror"},
+            "input": {"$ref": "#/$defs/Id"},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "point": {"$ref": "#/$defs/Vec3"},
+            "merge": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "inputs"],
+          "properties": {
+            "op": {"const": "union"},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 2},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "base", "cutters"],
+          "properties": {
+            "op": {"const": "subtract"},
+            "base": {"$ref": "#/$defs/Id"},
+            "cutters": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "cut_tag": {"type": "string", "minLength": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "inputs"],
+          "properties": {
+            "op": {"const": "intersect"},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 2},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "resource", "fit", "orientation", "pivot", "repair", "budget"],
+          "properties": {
+            "op": {"const": "import_mesh"},
+            "resource": {"$ref": "#/$defs/Id"},
+            "fit": {"$ref": "#/$defs/MeshFit"},
+            "orientation": {"$ref": "#/$defs/Orientation"},
+            "pivot": {"$ref": "#/$defs/Pivot"},
+            "pivot_anchor": {"$ref": "#/$defs/Id"},
+            "repair": {"$ref": "#/$defs/Repair"},
+            "budget": {"$ref": "#/$defs/Budget"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "if": {"properties": {"pivot": {"const": "anchor"}}},
+          "then": {"properties": {"pivot_anchor": {"$ref": "#/$defs/Id"}}, "required": ["pivot_anchor"]}
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "transform"],
+          "properties": {
+            "op": {"const": "transform"},
+            "input": {"$ref": "#/$defs/Id"},
+            "transform": {"$ref": "#/$defs/Transform"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "sections"],
+          "properties": {
+            "op": {"const": "loft"},
+            "closed_v": {"type": "boolean"},
+            "sections": {"type": "array", "items": {"$ref": "#/$defs/LoftSection"}, "minItems": 2},
+            "caps": {"type": "string", "enum": ["none", "start", "end", "both"]},
+            "tags_by_role": {"$ref": "#/$defs/RoleTags"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "shape"],
+          "properties": {
+            "op": {"const": "field_primitive"},
+            "shape": {"type": "string", "enum": ["sphere", "capsule", "box", "torus"]},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "start": {"$ref": "#/$defs/Vec3"},
+            "end": {"$ref": "#/$defs/Vec3"},
+            "min": {"$ref": "#/$defs/Vec3"},
+            "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "major_radius": {"type": "number", "exclusiveMinimum": 0},
+            "minor_radius": {"type": "number", "exclusiveMinimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": ["center", "radius"],
+              "properties": {
+                "shape": {"const": "sphere"},
+                "center": {"$ref": "#/$defs/Vec3"},
+                "radius": {"type": "number", "exclusiveMinimum": 0},
+                "start": false,
+                "end": false,
+                "min": false,
+                "size": false,
+                "axis": false,
+                "major_radius": false,
+                "minor_radius": false
+              }
+            },
+            {
+              "required": ["start", "end", "radius"],
+              "properties": {
+                "shape": {"const": "capsule"},
+                "center": false,
+                "radius": {"type": "number", "exclusiveMinimum": 0},
+                "start": {"$ref": "#/$defs/Vec3"},
+                "end": {"$ref": "#/$defs/Vec3"},
+                "min": false,
+                "size": false,
+                "axis": false,
+                "major_radius": false,
+                "minor_radius": false
+              }
+            },
+            {
+              "required": ["min", "size"],
+              "properties": {
+                "shape": {"const": "box"},
+                "center": false,
+                "radius": false,
+                "start": false,
+                "end": false,
+                "min": {"$ref": "#/$defs/Vec3"},
+                "size": {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0},
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "axis": false,
+                "major_radius": false,
+                "minor_radius": false
+              }
+            },
+            {
+              "required": ["center", "axis", "major_radius", "minor_radius"],
+              "properties": {
+                "shape": {"const": "torus"},
+                "center": {"$ref": "#/$defs/Vec3"},
+                "radius": false,
+                "start": false,
+                "end": false,
+                "min": false,
+                "size": false,
+                "axis": {"$ref": "#/$defs/Direction"},
+                "major_radius": {"type": "number", "exclusiveMinimum": 0},
+                "minor_radius": {"type": "number", "exclusiveMinimum": 0}
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "mode", "inputs"],
+          "properties": {
+            "op": {"const": "field_boolean"},
+            "mode": {
+              "type": "string",
+              "enum": ["union", "difference", "intersection", "smooth_union", "smooth_difference"]
+            },
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 2, "maxItems": 2},
+            "k": {"type": "number", "exclusiveMinimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "if": {"properties": {"mode": {"type": "string", "enum": ["smooth_union", "smooth_difference"]}}},
+          "then": {"properties": {"k": {"type": "number", "exclusiveMinimum": 0}}, "required": ["k"]},
+          "else": {"properties": {"k": false}}
+        },
+        {
+          "type": "object",
+          "required": ["op", "field", "method", "voxel_size", "bounds", "max_cells"],
+          "properties": {
+            "op": {"const": "field_surface"},
+            "field": {"$ref": "#/$defs/Id"},
+            "method": {"type": "string", "enum": ["surface_nets", "dual_contouring"]},
+            "voxel_size": {"type": "number", "exclusiveMinimum": 0},
+            "bounds": {"$ref": "#/$defs/Bounds"},
+            "max_cells": {"type": "integer", "minimum": 1},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target_parts", "volume", "normal_offset", "depth_bias"],
+          "properties": {
+            "op": {"const": "project_decal"},
+            "target_parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "volume": {"$ref": "#/$defs/DecalVolume"},
+            "normal_offset": {"type": "number", "minimum": 0},
+            "depth_bias": {"type": "number"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "input", "kind"],
+          "properties": {
+            "op": {"const": "proxy_collider"},
+            "input": {"$ref": "#/$defs/Id"},
+            "kind": {"type": "string", "enum": ["bounds", "box", "sphere", "capsule", "convex_hull"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "low", "offset"],
+          "properties": {
+            "op": {"const": "projection_cage"},
+            "low": {"$ref": "#/$defs/Id"},
+            "offset": {"type": "number", "minimum": 0},
+            "region_offsets": {"type": "array", "items": {"$ref": "#/$defs/RegionOffset"}},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "bottom_radius", "top_radius", "height", "segments"],
+          "properties": {
+            "op": {"const": "cone"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "bottom_radius": {"type": "number", "minimum": 0},
+            "top_radius": {"type": "number", "minimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "segments": {"type": "integer", "minimum": 3},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "anyOf": [
+            {"properties": {"bottom_radius": {"type": "number", "exclusiveMinimum": 0}}},
+            {"properties": {"top_radius": {"type": "number", "exclusiveMinimum": 0}}}
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "radius", "subdivisions"],
+          "properties": {
+            "op": {"const": "icosphere"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "subdivisions": {"type": "integer", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "radius", "height", "segments", "rings"],
+          "properties": {
+            "op": {"const": "capsule"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "segments": {"type": "integer", "minimum": 3},
+            "rings": {"type": "integer", "minimum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "major_radius", "minor_radius", "major_segments", "minor_segments"],
+          "properties": {
+            "op": {"const": "torus"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "major_radius": {"type": "number", "exclusiveMinimum": 0},
+            "minor_radius": {"type": "number", "exclusiveMinimum": 0},
+            "major_segments": {"type": "integer", "minimum": 3},
+            "minor_segments": {"type": "integer", "minimum": 3},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "sides", "radius", "height"],
+          "properties": {
+            "op": {"const": "prism"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "sides": {"type": "integer", "minimum": 3},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "path", "outer_radius", "segments"],
+          "properties": {
+            "op": {"const": "tube"},
+            "path": {"$ref": "#/$defs/Path"},
+            "outer_radius": {"type": "number", "exclusiveMinimum": 0},
+            "inner_radius": {"type": "number", "minimum": 0},
+            "segments": {"type": "integer", "minimum": 3},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "width", "height", "depth", "segments"],
+          "properties": {
+            "op": {"const": "arch"},
+            "style": {"enum": ["round", "pointed", "ogee"]},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "depth": {"type": "number", "exclusiveMinimum": 0},
+            "arch_height": {"type": "number", "exclusiveMinimum": 0},
+            "segments": {"type": "integer", "minimum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "size", "subdivisions_x", "subdivisions_y"],
+          "properties": {
+            "op": {"const": "grid"},
+            "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+            "subdivisions_x": {"type": "integer", "minimum": 1},
+            "subdivisions_y": {"type": "integer", "minimum": 1},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "path", "radius", "segments"],
+          "properties": {
+            "op": {"const": "rope"},
+            "path": {"$ref": "#/$defs/Path"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "segments": {"type": "integer", "minimum": 3},
+            "twist_deg": {"type": "number"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "path", "width"],
+          "properties": {
+            "op": {"const": "ribbon"},
+            "path": {"$ref": "#/$defs/Path"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "thickness": {"type": "number", "minimum": 0},
+            "twist_deg": {"type": "number"},
+            "up_hint": {"$ref": "#/$defs/Direction"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "path", "height", "thickness", "frame"],
+          "properties": {
+            "op": {"const": "curve_wall"},
+            "path": {"$ref": "#/$defs/Path"},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "thickness": {"type": "number", "exclusiveMinimum": 0},
+            "frame": {"type": "string", "enum": ["upright", "bishop"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "path", "profile", "thickness"],
+          "properties": {
+            "op": {"const": "curve_shell"},
+            "path": {"$ref": "#/$defs/Path"},
+            "profile": {"$ref": "#/$defs/Id"},
+            "thickness": {"type": "number", "exclusiveMinimum": 0},
+            "offset": {"type": "number", "minimum": -1, "maximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "path", "profile"],
+          "properties": {
+            "op": {"const": "molding"},
+            "path": {"$ref": "#/$defs/Path"},
+            "profile": {"$ref": "#/$defs/Id"},
+            "frame": {"type": "string", "enum": ["upright", "bishop"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "vertices", "faces"],
+          "properties": {
+            "op": {"const": "poly_build"},
+            "vertices": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 3},
+            "faces": {"type": "array", "items": {"$ref": "#/$defs/Polygon"}, "minItems": 1},
+            "edges": {"type": "array", "items": {"$ref": "#/$defs/EdgeIndices"}, "uniqueItems": true},
+            "face_tags": {
+              "type": "array",
+              "items": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+            },
+            "edge_keys": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "dependentRequired": {"edge_keys": ["edges"]}
+        },
+        {
+          "type": "object",
+          "required": ["op", "checkpoint_id", "resource", "geometry_hash", "topology_hash", "profile"],
+          "properties": {
+            "op": {"const": "checkpoint"},
+            "checkpoint_id": {"$ref": "#/$defs/Id"},
+            "resource": {"$ref": "#/$defs/Id"},
+            "geometry_hash": {"$ref": "#/$defs/Hash"},
+            "topology_hash": {"$ref": "#/$defs/Hash"},
+            "profile": {"$ref": "#/$defs/CheckpointProfile"},
+            "retain_recipe": {"type": "boolean"},
+            "recipe_ref": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Axis": {"type": "string", "enum": ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]},
+    "MeshFit": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": {"type": "string", "enum": ["contain", "cover", "stretch", "preserve"]},
+        "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3}
+      },
+      "additionalProperties": false
+    },
+    "Orientation": {
+      "type": "object",
+      "required": ["up", "forward"],
+      "properties": {"up": {"$ref": "#/$defs/Axis"}, "forward": {"$ref": "#/$defs/Axis"}},
+      "additionalProperties": false
+    },
+    "Pivot": {
+      "oneOf": [
+        {"type": "string", "enum": ["preserve", "origin", "bottom_center", "bounds_center", "anchor"]},
+        {"$ref": "#/$defs/Vec3"}
+      ]
+    },
+    "Repair": {
+      "type": "object",
+      "properties": {
+        "weld": {"type": "boolean"},
+        "recompute_normals": {"type": "boolean"},
+        "remove_degenerate": {"type": "boolean"},
+        "fill_holes": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "Budget": {
+      "type": "object",
+      "properties": {
+        "max_triangles": {"type": "integer", "minimum": 1},
+        "max_vertices": {"type": "integer", "minimum": 1},
+        "max_bytes": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "ParameterValue": {
+      "oneOf": [
+        {"type": "number"},
+        {"type": "boolean"},
+        {"type": "string", "minLength": 1},
+        {"$ref": "#/$defs/Vec2"},
+        {"$ref": "#/$defs/Vec3"},
+        {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
+      ]
+    },
+    "Resource": {
+      "type": "object",
+      "required": ["uri", "kind"],
+      "properties": {
+        "uri": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["scene", "mesh", "uv_attachment", "texture", "checkpoint"]},
+        "hash": {"$ref": "#/$defs/Hash"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Anchor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["position"],
+          "properties": {
+            "position": {"$ref": "#/$defs/Vec3"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "frame": {"$ref": "#/$defs/Quaternion"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["bind"],
+          "properties": {"bind": {"$ref": "#/$defs/Selector"}},
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MaterialOverride": {
+      "type": "object",
+      "required": ["selector", "material"],
+      "properties": {"selector": {"$ref": "#/$defs/Selector"}, "material": {"$ref": "#/$defs/Id"}},
+      "additionalProperties": false
+    },
+    "Part": {
+      "type": "object",
+      "required": ["geometry"],
+      "properties": {
+        "geometry": {"$ref": "#/$defs/Id"},
+        "material": {"$ref": "#/$defs/Id"},
+        "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "zone_id": {"$ref": "#/$defs/Id"},
+        "building_id": {"$ref": "#/$defs/Id"},
+        "transform": {"$ref": "#/$defs/Transform"},
+        "anchors": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Anchor"}},
+          "additionalProperties": false
+        },
+        "material_overrides": {"type": "array", "items": {"$ref": "#/$defs/MaterialOverride"}},
+        "modifiers": {"$ref": "#/$defs/ModifierStack"},
+        "detail_tier": {"$ref": "#/$defs/DetailTier"},
+        "variant": {"$ref": "#/$defs/Variant"},
+        "variants": {
+          "type": "object",
+          "patternProperties": {"^(default|high|low|collision|proxy)$": {"$ref": "#/$defs/VariantOverride"}},
+          "additionalProperties": false
+        },
+        "uv_attachments": {"$ref": "#/$defs/UvAttachments"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Relation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "source", "target", "align"],
+          "properties": {
+            "kind": {"const": "attach"},
+            "source": {"$ref": "#/$defs/AnchorRef"},
+            "target": {"$ref": "#/$defs/AnchorRef"},
+            "align": {"type": "string", "enum": ["position", "frame"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "support", "mode"],
+          "properties": {
+            "kind": {"const": "supported_by"},
+            "part": {"$ref": "#/$defs/Id"},
+            "support": {"$ref": "#/$defs/Id"},
+            "mode": {"type": "string", "enum": ["solve", "validate"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "support"],
+          "properties": {
+            "kind": {"const": "on_top_of"},
+            "part": {"$ref": "#/$defs/Id"},
+            "support": {"$ref": "#/$defs/Id"},
+            "gap": {"type": "number"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "source", "target", "offset"],
+          "properties": {
+            "kind": {"const": "offset_from"},
+            "source": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/AnchorRef"}]},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/AnchorRef"}]},
+            "offset": {"$ref": "#/$defs/Vec3"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "source", "target", "axis"],
+          "properties": {
+            "kind": {"const": "align"},
+            "source": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/AnchorRef"}]},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/AnchorRef"}]},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "start", "end"],
+          "properties": {
+            "kind": {"const": "between"},
+            "part": {"$ref": "#/$defs/Id"},
+            "start": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/AnchorRef"}]},
+            "end": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/AnchorRef"}]},
+            "t": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "path", "t"],
+          "properties": {
+            "kind": {"const": "along_path"},
+            "part": {"$ref": "#/$defs/Id"},
+            "path": {"$ref": "#/$defs/Path"},
+            "t": {"type": "number", "minimum": 0, "maximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "target"],
+          "properties": {
+            "kind": {"const": "look_at"},
+            "part": {"$ref": "#/$defs/Id"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/AnchorRef"}]},
+            "up_hint": {"$ref": "#/$defs/Direction"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "target", "direction"],
+          "properties": {
+            "kind": {"const": "snap_to_surface"},
+            "part": {"$ref": "#/$defs/Id"},
+            "target": {"$ref": "#/$defs/Selector"},
+            "direction": {"$ref": "#/$defs/Direction"},
+            "max_distance": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "container"],
+          "properties": {
+            "kind": {"const": "inside"},
+            "part": {"$ref": "#/$defs/Id"},
+            "container": {"$ref": "#/$defs/Id"},
+            "clearance": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "obstacles", "clearance"],
+          "properties": {
+            "kind": {"const": "keep_clear"},
+            "part": {"$ref": "#/$defs/Id"},
+            "obstacles": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "clearance": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Check": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "relations", "max_gap", "min_area_ratio"],
+          "properties": {
+            "kind": {"const": "support"},
+            "relations": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "max_gap": {"type": "number", "minimum": 0},
+            "min_area_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "pivot", "range_deg", "obstacles", "clearance", "tolerance"],
+          "properties": {
+            "kind": {"const": "sweep"},
+            "part": {"$ref": "#/$defs/Id"},
+            "pivot": {"$ref": "#/$defs/AnchorRef"},
+            "range_deg": {
+              "$ref": "#/$defs/Vec2",
+              "description": "Ordered start and end angles in degrees, right-handed about the pivot axis."
+            },
+            "obstacles": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "clearance": {"type": "number", "minimum": 0},
+            "tolerance": {"type": "number", "exclusiveMinimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "parts"],
+          "properties": {
+            "kind": {"const": "penetration"},
+            "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "tolerance": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "parts", "floor", "max_gap"],
+          "properties": {
+            "kind": {"const": "floor_gap"},
+            "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "floor": {"$ref": "#/$defs/Id"},
+            "max_gap": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "parts"],
+          "properties": {
+            "kind": {"const": "exposed_coplanar"},
+            "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "tolerance": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "obstacles", "clearance"],
+          "properties": {
+            "kind": {"const": "clearance"},
+            "part": {"$ref": "#/$defs/Id"},
+            "obstacles": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "clearance": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "parts"],
+          "properties": {
+            "kind": {"const": "topology"},
+            "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "part", "reference", "variant", "max_distance"],
+          "properties": {
+            "kind": {"const": "lod_deviation"},
+            "part": {"$ref": "#/$defs/Id"},
+            "reference": {"$ref": "#/$defs/Variant"},
+            "variant": {"$ref": "#/$defs/Variant"},
+            "max_distance": {"type": "number", "minimum": 0},
+            "max_silhouette_delta": {"type": "number", "minimum": 0, "maximum": 1},
+            "cameras": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Camera": {
+      "type": "object",
+      "required": ["position", "target"],
+      "properties": {
+        "projection": {"type": "string", "enum": ["perspective", "orthographic"]},
+        "position": {"$ref": "#/$defs/Vec3"},
+        "target": {"$ref": "#/$defs/Vec3"},
+        "up": {"$ref": "#/$defs/Direction"},
+        "fov_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+        "ortho_height": {"type": "number", "exclusiveMinimum": 0},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "PatchRequest": {
+      "type": "object",
+      "required": ["schema_version", "scene_id", "base_revision", "operation_id", "ops"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "scene_id": {"$ref": "#/$defs/Id"},
+        "base_revision": {"$ref": "#/$defs/Revision"},
+        "operation_id": {"type": "string", "minLength": 1},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/Operation"}, "minItems": 1},
+        "validate": {"$ref": "#/$defs/Validate"},
+        "inspect": {"$ref": "#/$defs/Inspect"},
+        "response_mode": {"$ref": "#/$defs/ResponseMode"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "PatchResult": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scene_id",
+        "operation_id",
+        "applied",
+        "base_revision",
+        "new_revision",
+        "changed_parts",
+        "recomputed_nodes",
+        "recomputed_geometry",
+        "invalidated_checks",
+        "diagnostics",
+        "resolved_diagnostics",
+        "artifacts"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "scene_id": {"$ref": "#/$defs/Id"},
+        "base_revision": {"$ref": "#/$defs/Revision"},
+        "operation_id": {"type": "string", "minLength": 1},
+        "applied": {"type": "boolean"},
+        "new_revision": {"$ref": "#/$defs/Revision"},
+        "changed_parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "recomputed_nodes": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "recomputed_geometry": {"type": "integer", "minimum": 0},
+        "invalidated_checks": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/Diagnostic"}},
+        "resolved_diagnostics": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/Artifact"}},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "parameter", "value"],
+          "properties": {
+            "op": {"const": "set_parameter"},
+            "parameter": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/ParameterValue"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "node", "value"],
+          "properties": {
+            "op": {"const": "replace_node"},
+            "node": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/Node"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "modifier"],
+          "properties": {
+            "op": {"const": "insert_modifier"},
+            "part": {"$ref": "#/$defs/Id"},
+            "modifier": {"$ref": "#/$defs/Modifier"},
+            "index": {"type": "integer", "minimum": 0},
+            "before": {"$ref": "#/$defs/Id"},
+            "after": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {"properties": {"index": {"type": "integer", "minimum": 0}}, "required": ["index"]},
+            {"properties": {"before": {"$ref": "#/$defs/Id"}}, "required": ["before"]},
+            {"properties": {"after": {"$ref": "#/$defs/Id"}}, "required": ["after"]},
+            {
+              "not": {
+                "anyOf": [
+                  {"properties": {"index": {"type": "integer", "minimum": 0}}, "required": ["index"]},
+                  {"properties": {"before": {"$ref": "#/$defs/Id"}}, "required": ["before"]},
+                  {"properties": {"after": {"$ref": "#/$defs/Id"}}, "required": ["after"]}
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "modifier_id", "enabled"],
+          "properties": {
+            "op": {"const": "set_modifier_enabled"},
+            "part": {"$ref": "#/$defs/Id"},
+            "modifier_id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "modifier_id"],
+          "properties": {
+            "op": {"const": "set_modifier_parameter"},
+            "part": {"$ref": "#/$defs/Id"},
+            "modifier_id": {"$ref": "#/$defs/Id"},
+            "path": {
+              "type": "string",
+              "enum": [
+                "selector",
+                "mask",
+                "binding",
+                "preserve",
+                "strength",
+                "sharpness",
+                "scheme",
+                "preview_levels",
+                "final_levels",
+                "boundary",
+                "method",
+                "iterations",
+                "direction",
+                "amount",
+                "seed",
+                "frequency",
+                "angle_deg",
+                "target_ratio",
+                "max_error",
+                "offset",
+                "region_offsets",
+                "field",
+                "mode",
+                "k",
+                "edits",
+                "target",
+                "translation",
+                "rotation_xyzw",
+                "scale",
+                "pivot",
+                "space",
+                "radius",
+                "falloff",
+                "curve",
+                "distance_metric",
+                "distance",
+                "scope",
+                "max_displacement",
+                "width",
+                "segments",
+                "weighted_normals",
+                "clamp_overlap",
+                "breakup",
+                "profile",
+                "channel",
+                "tile_size",
+                "origin",
+                "axis",
+                "rotate_deg",
+                "output",
+                "flip_u",
+                "flip_v"
+              ]
+            },
+            "value": {
+              "description": "Constrained by the selected parameter path. Resolve the modifier kind before applying the edit."
+            },
+            "params": {"$ref": "#/$defs/ModifierParams"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": ["path", "value"],
+              "properties": {"path": {"type": "string", "minLength": 1}, "value": {}, "params": false},
+              "oneOf": [
+                {"properties": {"path": {"const": "selector"}, "value": {"$ref": "#/$defs/Selector"}}},
+                {"properties": {"path": {"const": "mask"}, "value": {"$ref": "#/$defs/Mask"}}},
+                {"properties": {"path": {"const": "binding"}, "value": {"$ref": "#/$defs/Binding"}}},
+                {"properties": {"path": {"const": "preserve"}, "value": {"$ref": "#/$defs/Preserve"}}},
+                {
+                  "properties": {"path": {"const": "strength"}, "value": {"type": "number", "minimum": 0, "maximum": 1}}
+                },
+                {"properties": {"path": {"const": "sharpness"}, "value": {"type": "number", "minimum": 0}}},
+                {"properties": {"path": {"const": "scheme"}, "value": {"const": "catmull_clark"}}},
+                {
+                  "properties": {"path": {"const": "preview_levels"}, "value": {"type": "integer", "minimum": 0}}
+                },
+                {"properties": {"path": {"const": "final_levels"}, "value": {"type": "integer", "minimum": 0}}},
+                {
+                  "properties": {"path": {"const": "boundary"}, "value": {"type": "string", "enum": ["preserve", "smooth"]}}
+                },
+                {
+                  "properties": {
+                    "path": {"const": "method"},
+                    "value": {
+                      "type": "string",
+                      "enum": ["taubin", "laplacian", "planar", "box", "cylindrical", "spherical", "world_tiled"]
+                    }
+                  }
+                },
+                {"properties": {"path": {"const": "iterations"}, "value": {"type": "integer", "minimum": 1}}},
+                {"properties": {"path": {"const": "direction"}, "value": {"$ref": "#/$defs/Direction"}}},
+                {"properties": {"path": {"const": "amount"}, "value": {"type": "number"}}},
+                {"properties": {"path": {"const": "seed"}, "value": {"type": "integer", "minimum": 0}}},
+                {
+                  "properties": {"path": {"const": "frequency"}, "value": {"type": "number", "exclusiveMinimum": 0}}
+                },
+                {
+                  "properties": {"path": {"const": "angle_deg"}, "value": {"type": "number", "minimum": 0, "maximum": 180}}
+                },
+                {
+                  "properties": {
+                    "path": {"const": "target_ratio"},
+                    "value": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+                  }
+                },
+                {"properties": {"path": {"const": "max_error"}, "value": {"type": "number", "minimum": 0}}},
+                {
+                  "properties": {
+                    "path": {"const": "offset"},
+                    "value": {"anyOf": [{"type": "number", "minimum": 0}, {"$ref": "#/$defs/Vec2"}]}
+                  }
+                },
+                {
+                  "properties": {
+                    "path": {"const": "region_offsets"},
+                    "value": {"type": "array", "items": {"$ref": "#/$defs/RegionOffset"}}
+                  }
+                },
+                {"properties": {"path": {"const": "field"}, "value": {"$ref": "#/$defs/Id"}}},
+                {
+                  "properties": {
+                    "path": {"const": "mode"},
+                    "value": {"type": "string", "enum": ["smooth_union", "smooth_difference"]}
+                  }
+                },
+                {"properties": {"path": {"const": "k"}, "value": {"type": "number", "exclusiveMinimum": 0}}},
+                {
+                  "properties": {
+                    "path": {"const": "edits"},
+                    "value": {"type": "array", "items": {"$ref": "#/$defs/MeshEdit"}, "minItems": 1}
+                  }
+                },
+                {"properties": {"path": {"const": "target"}, "value": {"$ref": "#/$defs/EditTarget"}}},
+                {"properties": {"path": {"const": "translation"}, "value": {"$ref": "#/$defs/Vec3"}}},
+                {"properties": {"path": {"const": "rotation_xyzw"}, "value": {"$ref": "#/$defs/Quaternion"}}},
+                {
+                  "properties": {
+                    "path": {"const": "scale"},
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {"type": "number", "not": {"const": 0}},
+                          "minItems": 3,
+                          "maxItems": 3
+                        },
+                        {
+                          "type": "array",
+                          "items": {"type": "number", "not": {"const": 0}},
+                          "minItems": 2,
+                          "maxItems": 2
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "path": {"const": "pivot"},
+                    "value": {"anyOf": [{"$ref": "#/$defs/Vec3"}, {"$ref": "#/$defs/Vec2"}]}
+                  }
+                },
+                {
+                  "properties": {"path": {"const": "space"}, "value": {"type": "string", "enum": ["local", "world"]}}
+                },
+                {
+                  "properties": {"path": {"const": "radius"}, "value": {"type": "number", "exclusiveMinimum": 0}}
+                },
+                {"properties": {"path": {"const": "falloff"}, "value": {"type": "number", "minimum": 0}}},
+                {
+                  "properties": {
+                    "path": {"const": "curve"},
+                    "value": {"type": "string", "enum": ["linear", "smoothstep", "constant"]}
+                  }
+                },
+                {
+                  "properties": {
+                    "path": {"const": "distance_metric"},
+                    "value": {"type": "string", "enum": ["connected", "euclidean", "geodesic"]}
+                  }
+                },
+                {"properties": {"path": {"const": "distance"}, "value": {"type": "number", "minimum": 0}}},
+                {
+                  "properties": {
+                    "path": {"const": "scope"},
+                    "value": {"type": "string", "enum": ["boundary", "selected", "part"]}
+                  }
+                },
+                {
+                  "properties": {"path": {"const": "max_displacement"}, "value": {"type": "number", "minimum": 0}}
+                },
+                {
+                  "properties": {
+                    "path": {"const": "width"},
+                    "value": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "number", "exclusiveMinimum": 0}]}
+                  }
+                },
+                {"properties": {"path": {"const": "segments"}, "value": {"type": "integer", "minimum": 1}}},
+                {"properties": {"path": {"const": "weighted_normals"}, "value": {"type": "boolean"}}},
+                {"properties": {"path": {"const": "clamp_overlap"}, "value": {"type": "boolean"}}},
+                {"properties": {"path": {"const": "breakup"}, "value": {"$ref": "#/$defs/EdgeBreakup"}}},
+                {
+                  "properties": {"path": {"const": "profile"}, "value": {"type": "number", "minimum": 0, "maximum": 1}}
+                },
+                {"properties": {"path": {"const": "channel"}, "value": {"$ref": "#/$defs/Id"}}},
+                {
+                  "properties": {
+                    "path": {"const": "tile_size"},
+                    "value": {
+                      "oneOf": [
+                        {"type": "number", "exclusiveMinimum": 0},
+                        {
+                          "type": "array",
+                          "items": {"type": "number", "exclusiveMinimum": 0},
+                          "minItems": 2,
+                          "maxItems": 2
+                        }
+                      ]
+                    }
+                  }
+                },
+                {"properties": {"path": {"const": "origin"}, "value": {"$ref": "#/$defs/Vec3"}}},
+                {
+                  "properties": {
+                    "path": {"const": "axis"},
+                    "value": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]}
+                  }
+                },
+                {"properties": {"path": {"const": "rotate_deg"}, "value": {"type": "number"}}},
+                {
+                  "properties": {"path": {"const": "output"}, "value": {"type": "string", "enum": ["authored", "preview"]}}
+                },
+                {"properties": {"path": {"const": "flip_u"}, "value": {"type": "boolean"}}},
+                {"properties": {"path": {"const": "flip_v"}, "value": {"type": "boolean"}}}
+              ]
+            },
+            {
+              "required": ["params"],
+              "properties": {"params": {"$ref": "#/$defs/ModifierParams"}, "path": false, "value": false}
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "modifier_id", "modifier"],
+          "properties": {
+            "op": {"const": "replace_modifier"},
+            "part": {"$ref": "#/$defs/Id"},
+            "modifier_id": {"$ref": "#/$defs/Id"},
+            "modifier": {"$ref": "#/$defs/Modifier"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "modifier_id"],
+          "properties": {
+            "op": {"const": "move_modifier"},
+            "part": {"$ref": "#/$defs/Id"},
+            "modifier_id": {"$ref": "#/$defs/Id"},
+            "index": {"type": "integer", "minimum": 0},
+            "before": {"$ref": "#/$defs/Id"},
+            "after": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {"properties": {"index": {"type": "integer", "minimum": 0}}, "required": ["index"]},
+            {"properties": {"before": {"$ref": "#/$defs/Id"}}, "required": ["before"]},
+            {"properties": {"after": {"$ref": "#/$defs/Id"}}, "required": ["after"]}
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "modifier_id"],
+          "properties": {
+            "op": {"const": "remove_modifier"},
+            "part": {"$ref": "#/$defs/Id"},
+            "modifier_id": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "modifier_id", "mask"],
+          "properties": {
+            "op": {"const": "set_mask"},
+            "part": {"$ref": "#/$defs/Id"},
+            "modifier_id": {"$ref": "#/$defs/Id"},
+            "mask": {"oneOf": [{"$ref": "#/$defs/Mask"}, {"type": "null"}]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "layer", "enabled"],
+          "properties": {
+            "op": {"const": "set_layer"},
+            "layer": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "variant"],
+          "properties": {
+            "op": {"const": "set_variant"},
+            "part": {"$ref": "#/$defs/Id"},
+            "variant": {"$ref": "#/$defs/Variant"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "reference", "value"],
+          "properties": {
+            "op": {"const": "set_reference"},
+            "reference": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/SceneReference"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "reference"],
+          "properties": {
+            "op": {"const": "remove_reference"},
+            "reference": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "channel", "resource"],
+          "properties": {
+            "op": {"const": "attach_uv"},
+            "part": {"$ref": "#/$defs/Id"},
+            "channel": {"$ref": "#/$defs/Id"},
+            "resource": {"$ref": "#/$defs/Id"},
+            "variant": {"$ref": "#/$defs/Variant"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "channel"],
+          "properties": {
+            "op": {"const": "detach_uv"},
+            "part": {"$ref": "#/$defs/Id"},
+            "channel": {"$ref": "#/$defs/Id"},
+            "variant": {"$ref": "#/$defs/Variant"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "value"],
+          "properties": {
+            "op": {"const": "add_part"},
+            "part": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/Part"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part"],
+          "properties": {
+            "op": {"const": "remove_part"},
+            "part": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "transform"],
+          "properties": {
+            "op": {"const": "set_transform"},
+            "part": {"$ref": "#/$defs/Id"},
+            "transform": {"$ref": "#/$defs/Transform"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "material"],
+          "properties": {
+            "op": {"const": "set_material"},
+            "part": {"$ref": "#/$defs/Id"},
+            "material": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "relation", "value"],
+          "properties": {
+            "op": {"const": "set_relation"},
+            "relation": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/Relation"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "relation"],
+          "properties": {
+            "op": {"const": "remove_relation"},
+            "relation": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "anchor", "value"],
+          "properties": {
+            "op": {"const": "set_anchor"},
+            "part": {"$ref": "#/$defs/Id"},
+            "anchor": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/Anchor"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "resource", "value"],
+          "properties": {
+            "op": {"const": "replace_asset"},
+            "resource": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/Resource"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "check", "value"],
+          "properties": {
+            "op": {"const": "set_check"},
+            "check": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/Check"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "camera", "value"],
+          "properties": {
+            "op": {"const": "set_camera"},
+            "camera": {"$ref": "#/$defs/Id"},
+            "value": {"$ref": "#/$defs/Camera"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "material", "slot", "texture"],
+          "properties": {
+            "op": {"const": "set_texture"},
+            "material": {"$ref": "#/$defs/Id"},
+            "slot": {"$ref": "#/$defs/TextureSlot"},
+            "texture": {"$ref": "#/$defs/TextureBinding"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "channel", "method", "output"],
+          "properties": {
+            "op": {"const": "uv_project"},
+            "part": {"$ref": "#/$defs/Id"},
+            "channel": {"$ref": "#/$defs/Id"},
+            "method": {"type": "string", "enum": ["planar", "box", "cylindrical", "spherical", "world_tiled"]},
+            "tile_size": {
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0},
+                {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0},
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              ]
+            },
+            "origin": {"$ref": "#/$defs/Vec3"},
+            "axis": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]},
+            "rotate_deg": {"type": "number"},
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "output": {"type": "string", "enum": ["authored", "preview"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "channel"],
+          "properties": {
+            "op": {"const": "uv_transform"},
+            "part": {"$ref": "#/$defs/Id"},
+            "channel": {"$ref": "#/$defs/Id"},
+            "scale": {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 2, "maxItems": 2},
+            "offset": {"$ref": "#/$defs/Vec2"},
+            "rotate_deg": {"type": "number"},
+            "flip_u": {"type": "boolean"},
+            "flip_v": {"type": "boolean"},
+            "pivot": {"$ref": "#/$defs/Vec2"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "anyOf": [
+            {"required": ["scale"], "properties": {"scale": {}}},
+            {"required": ["offset"], "properties": {"offset": {}}},
+            {"required": ["rotate_deg"], "properties": {"rotate_deg": {}}},
+            {"required": ["flip_u"], "properties": {"flip_u": {}}},
+            {"required": ["flip_v"], "properties": {"flip_v": {}}}
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "channel"],
+          "properties": {
+            "op": {"const": "reset_uv_transform"},
+            "part": {"$ref": "#/$defs/Id"},
+            "channel": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "through", "checkpoint_id", "retain_recipe", "profile"],
+          "properties": {
+            "op": {"const": "freeze_modifiers"},
+            "part": {"$ref": "#/$defs/Id"},
+            "through": {"$ref": "#/$defs/Id"},
+            "checkpoint_id": {"$ref": "#/$defs/Id"},
+            "retain_recipe": {"type": "boolean"},
+            "profile": {"$ref": "#/$defs/CheckpointProfile"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "checkpoint_id"],
+          "properties": {
+            "op": {"const": "thaw_checkpoint"},
+            "part": {"$ref": "#/$defs/Id"},
+            "checkpoint_id": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "part", "through", "checkpoint_id", "confirm_destructive"],
+          "properties": {
+            "op": {"const": "collapse_modifiers"},
+            "part": {"$ref": "#/$defs/Id"},
+            "through": {"$ref": "#/$defs/Id"},
+            "checkpoint_id": {"$ref": "#/$defs/Id"},
+            "confirm_destructive": {"const": true},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Validate": {
+      "type": "object",
+      "properties": {
+        "scope": {"type": "string", "enum": ["affected", "all"]},
+        "checks": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        "reject_on": {"type": "array", "items": {"$ref": "#/$defs/Severity"}, "uniqueItems": true}
+      },
+      "additionalProperties": false
+    },
+    "Inspect": {
+      "type": "object",
+      "required": ["target"],
+      "properties": {
+        "target": {"$ref": "#/$defs/CaptureTarget"},
+        "views": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        "mode": {
+          "type": "string",
+          "enum": [
+            "clay",
+            "material_preview",
+            "wireframe",
+            "control_cage",
+            "face_normal",
+            "hard_edge",
+            "crease_mask",
+            "part_id",
+            "error_overlay",
+            "depth",
+            "x_ray"
+          ]
+        },
+        "overlay": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "compare": {"oneOf": [{"type": "string", "enum": ["base_revision", "none"]}, {"$ref": "#/$defs/Revision"}]},
+        "lock_camera": {"type": "boolean"},
+        "size": {"$ref": "#/$defs/CaptureSize"},
+        "crease_mask_channel": {"type": "string", "enum": ["crease", "uv_seam", "modifier_weight"]},
+        "preset": {"$ref": "#/$defs/CapturePreset"},
+        "direction": {"$ref": "#/$defs/CaptureDirection"},
+        "space": {"type": "string", "enum": ["world", "local"]},
+        "distance": {"$ref": "#/$defs/ViewDistance"},
+        "projection": {"$ref": "#/$defs/Projection"},
+        "fov_deg": {"$ref": "#/$defs/FovDegrees"},
+        "ortho_height": {"type": "number", "exclusiveMinimum": 0},
+        "padding": {"type": "number", "minimum": 0},
+        "frame": {"type": "string", "enum": ["target", "target_and_context", "manual"]},
+        "style": {"$ref": "#/$defs/CaptureStyle"},
+        "wire_color": {"$ref": "#/$defs/WireColor"},
+        "wire_width": {"type": "number", "exclusiveMinimum": 0},
+        "wire_opacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "wire_scope": {"type": "string", "enum": ["polygon", "triangle", "selected"]},
+        "visibility": {"type": "string", "enum": ["scene", "isolate", "ghost"]},
+        "isolate": {"type": "boolean"},
+        "hide": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "context_rings": {"type": "integer", "minimum": 0},
+        "refs": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "compare_layer": {"type": "string", "enum": ["reference_only", "model_only", "overlay"]},
+        "msaa": {"type": "integer", "enum": [1, 2, 4, 8]}
+      },
+      "additionalProperties": false,
+      "if": {"required": ["mode"], "properties": {"mode": {"const": "crease_mask"}}},
+      "then": {
+        "required": ["crease_mask_channel"],
+        "properties": {"crease_mask_channel": {"type": "string", "enum": ["crease", "uv_seam", "modifier_weight"]}}
+      },
+      "else": {"properties": {"crease_mask_channel": false}},
+      "allOf": [
+        {
+          "if": {"required": ["preset"], "properties": {"preset": {"const": "custom"}}},
+          "then": {"required": ["size"], "properties": {"size": {"$ref": "#/$defs/CaptureSize"}}}
+        },
+        {
+          "if": {"required": ["isolate"], "properties": {"isolate": {"const": true}}},
+          "then": {"properties": {"visibility": {"const": "isolate"}}}
+        },
+        {
+          "if": {"required": ["isolate"], "properties": {"isolate": {"const": false}}},
+          "then": {"properties": {"visibility": {"not": {"const": "isolate"}}}}
+        }
+      ]
+    },
+    "Artifact": {
+      "type": "object",
+      "required": ["path", "kind"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "revision": {"$ref": "#/$defs/Revision"},
+        "bytes": {"type": "integer", "minimum": 0},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Revision": {"type": "integer", "minimum": 0},
+    "Severity": {"type": "string", "enum": ["fatal", "error", "warning", "info"]},
+    "Diagnostic": {
+      "type": "object",
+      "required": [
+        "code",
+        "severity",
+        "parts",
+        "features",
+        "measurement",
+        "threshold",
+        "witness",
+        "bounds",
+        "method",
+        "source_nodes",
+        "suggested_actions",
+        "confidence",
+        "revision"
+      ],
+      "properties": {
+        "diagnostic_id": {"type": "string", "minLength": 1},
+        "check_id": {"$ref": "#/$defs/Id"},
+        "code": {"$ref": "#/$defs/Code"},
+        "severity": {"$ref": "#/$defs/Severity"},
+        "message": {"type": "string", "minLength": 1},
+        "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "features": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "measurement": {"$ref": "#/$defs/Metric"},
+        "threshold": {"$ref": "#/$defs/Metric"},
+        "witness": {"oneOf": [{"$ref": "#/$defs/Witness"}, {"type": "null"}]},
+        "bounds": {"oneOf": [{"$ref": "#/$defs/Bounds"}, {"type": "null"}]},
+        "method": {"type": "string", "minLength": 1},
+        "source_nodes": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "suggested_actions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "revision": {"$ref": "#/$defs/Revision"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Code": {
+      "type": "string",
+      "enum": [
+        "INVALID_GEOMETRY",
+        "DEGENERATE_FACE",
+        "NON_MANIFOLD",
+        "SELF_INTERSECTION",
+        "PENETRATION",
+        "FLOATING",
+        "SUPPORT_LOST",
+        "FLOOR_GAP",
+        "DISCONNECTED",
+        "EXPOSED_COPLANAR",
+        "SWEEP_BLOCKED",
+        "CLEARANCE_BLOCKED",
+        "THIN_FEATURE",
+        "LOD_DEVIATION",
+        "PROFILE_SELF_INTERSECTION",
+        "LATHE_AXIS_CROSSING",
+        "SWEEP_DEGENERATE_TANGENT",
+        "SWEEP_SELF_INTERSECTION",
+        "SOLIDIFY_INVALID_BOUNDARY",
+        "SOLIDIFY_SELF_INTERSECTION",
+        "CHAMFER_WIDTH_EXCEEDED",
+        "CSG_INVALID_INPUT",
+        "CSG_BACKEND_FAILURE",
+        "PROVENANCE_INCOMPLETE",
+        "RESOURCE_BUDGET_EXCEEDED",
+        "SUBDIV_TRANSITION_UNSUPPORTED",
+        "MODIFIER_CYCLE_DETECTED",
+        "CAGE_TOPOLOGY_MISMATCH",
+        "UV_MAPPING_AMBIGUOUS",
+        "UV_REBIND_REQUIRED",
+        "ATTACHMENT_UNRESOLVED",
+        "SCENE_REFERENCE_CYCLE",
+        "REVISION_CONFLICT",
+        "OPERATION_ID_CONFLICT",
+        "INSPECT_FAILED"
+      ]
+    },
+    "Metric": {
+      "oneOf": [
+        {"type": "number"},
+        {
+          "type": "object",
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_.-]*$": {
+              "oneOf": [
+                {"type": "number"},
+                {"type": "string", "minLength": 1},
+                {"type": "boolean"},
+                {"$ref": "#/$defs/Vec2"},
+                {"$ref": "#/$defs/Vec3"}
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "Witness": {
+      "type": "object",
+      "properties": {
+        "point": {"$ref": "#/$defs/Vec3"},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}},
+        "normal": {"$ref": "#/$defs/Direction"},
+        "segment": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 2, "maxItems": 2},
+        "polygon": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 3},
+        "angle_deg": {"type": "number"},
+        "range_deg": {"$ref": "#/$defs/Vec2"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "SpatialMask": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["space", "shape", "center", "radius", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "sphere"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["space", "shape", "min", "size", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "box"},
+            "min": {"$ref": "#/$defs/Vec3"},
+            "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["space", "shape", "start", "end", "radius", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "capsule"},
+            "start": {"$ref": "#/$defs/Vec3"},
+            "end": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["space", "shape", "origin", "normal", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "plane"},
+            "origin": {"$ref": "#/$defs/Vec3"},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Mask": {"$ref": "#/$defs/SpatialMask"},
+    "DetailTier": {"type": "string", "enum": ["graybox", "rough", "detailed"]},
+    "Variant": {"type": "string", "enum": ["default", "high", "low", "collision", "proxy"]},
+    "SceneReference": {
+      "type": "object",
+      "required": ["resource"],
+      "properties": {
+        "resource": {"$ref": "#/$defs/Id"},
+        "detail_tier": {"$ref": "#/$defs/DetailTier"},
+        "variant": {"$ref": "#/$defs/Variant"},
+        "active_layers": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "transform": {"$ref": "#/$defs/Transform"},
+        "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "RegionOffset": {
+      "type": "object",
+      "required": ["selector", "offset"],
+      "properties": {"selector": {"$ref": "#/$defs/Selector"}, "offset": {"type": "number"}},
+      "additionalProperties": false
+    },
+    "Preserve": {
+      "type": "array",
+      "items": {"type": "string", "enum": ["anchors", "creases", "boundary", "face_groups"]},
+      "uniqueItems": true
+    },
+    "Binding": {"type": "string", "enum": ["semantic", "frozen"], "default": "semantic"},
+    "ModifierStack": {"type": "array", "items": {"$ref": "#/$defs/Modifier"}},
+    "UvAttachments": {
+      "type": "object",
+      "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Id"}},
+      "additionalProperties": false,
+      "description": "Maps each logical channel to the ID of a uv_attachment resource."
+    },
+    "VariantOverride": {
+      "type": "object",
+      "properties": {
+        "geometry": {"$ref": "#/$defs/Id"},
+        "material": {"$ref": "#/$defs/Id"},
+        "modifiers": {"$ref": "#/$defs/ModifierStack"},
+        "material_overrides": {"type": "array", "items": {"$ref": "#/$defs/MaterialOverride"}},
+        "uv_attachments": {"$ref": "#/$defs/UvAttachments"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "Modifier": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "sharpness"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "crease"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "sharpness": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "scheme", "preview_levels", "final_levels", "boundary"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "subdivide"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "scheme": {"const": "catmull_clark"},
+            "preview_levels": {"type": "integer", "minimum": 0},
+            "final_levels": {"type": "integer", "minimum": 0},
+            "boundary": {"type": "string", "enum": ["preserve", "smooth"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "method", "iterations", "strength"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "fair"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "method": {"type": "string", "enum": ["taubin", "laplacian"]},
+            "iterations": {"type": "integer", "minimum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "amount"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "displace"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "direction": {"$ref": "#/$defs/Direction"},
+            "amount": {"type": "number"},
+            "seed": {"type": "integer", "minimum": 0},
+            "frequency": {"type": "number", "exclusiveMinimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "angle_deg"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "smooth_shading"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "angle_deg": {"type": "number", "minimum": 0, "maximum": 180},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "hard_edge"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "uv_seam"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "target_ratio"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "qem_decimate"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "target_ratio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+            "max_error": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "offset"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "projection_cage"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "offset": {"type": "number", "minimum": 0},
+            "region_offsets": {"type": "array", "items": {"$ref": "#/$defs/RegionOffset"}},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "field", "mode", "k"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "field_blend"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "field": {"$ref": "#/$defs/Id"},
+            "mode": {"type": "string", "enum": ["smooth_union", "smooth_difference"]},
+            "k": {"type": "number", "exclusiveMinimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "edits"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "mesh_edit"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "edits": {"type": "array", "items": {"$ref": "#/$defs/MeshEdit"}, "minItems": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "target", "radius", "falloff", "curve", "distance_metric"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "soft_move"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "translation": {"$ref": "#/$defs/Vec3"},
+            "rotation_xyzw": {"$ref": "#/$defs/Quaternion"},
+            "scale": {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 3, "maxItems": 3},
+            "pivot": {"$ref": "#/$defs/Vec3"},
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["connected", "euclidean", "geodesic"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "anyOf": [
+            {"required": ["translation"], "properties": {"translation": {}}},
+            {"required": ["rotation_xyzw"], "properties": {"rotation_xyzw": {}}},
+            {"required": ["scale"], "properties": {"scale": {}}}
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "distance", "scope"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "weld"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "distance": {"type": "number", "minimum": 0},
+            "scope": {"type": "string", "enum": ["boundary", "selected", "part"]},
+            "max_displacement": {"type": "number", "minimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "width", "segments", "angle_deg", "weighted_normals"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "edge_finish"},
+            "clamp_overlap": {"type": "boolean", "default": false},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "width": {"type": "number", "minimum": 0},
+            "segments": {"type": "integer", "minimum": 1},
+            "angle_deg": {"type": "number", "minimum": 0, "maximum": 180},
+            "weighted_normals": {"type": "boolean"},
+            "breakup": {"$ref": "#/$defs/EdgeBreakup"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "if": {"properties": {"width": {"const": 0}}},
+          "then": {"properties": {"weighted_normals": {"const": true}}}
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "width", "segments"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "edge_curve"},
+            "clamp_overlap": {"type": "boolean", "default": false},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "segments": {"type": "integer", "minimum": 1},
+            "profile": {"type": "number", "minimum": 0, "maximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "channel", "method", "output"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "uv_project"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "channel": {"$ref": "#/$defs/Id"},
+            "method": {"type": "string", "enum": ["planar", "box", "cylindrical", "spherical", "world_tiled"]},
+            "tile_size": {
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0},
+                {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0},
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              ]
+            },
+            "origin": {"$ref": "#/$defs/Vec3"},
+            "axis": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]},
+            "rotate_deg": {"type": "number"},
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "output": {"type": "string", "enum": ["authored", "preview"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "channel"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "uv_transform"},
+            "selector": {"$ref": "#/$defs/Selector"},
+            "mask": {"$ref": "#/$defs/Mask"},
+            "binding": {"$ref": "#/$defs/Binding"},
+            "preserve": {"$ref": "#/$defs/Preserve"},
+            "strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "channel": {"$ref": "#/$defs/Id"},
+            "scale": {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 2, "maxItems": 2},
+            "offset": {"$ref": "#/$defs/Vec2"},
+            "rotate_deg": {"type": "number"},
+            "flip_u": {"type": "boolean"},
+            "flip_v": {"type": "boolean"},
+            "pivot": {"$ref": "#/$defs/Vec2"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "anyOf": [
+            {"required": ["scale"], "properties": {"scale": {}}},
+            {"required": ["offset"], "properties": {"offset": {}}},
+            {"required": ["rotate_deg"], "properties": {"rotate_deg": {}}},
+            {"required": ["flip_u"], "properties": {"flip_u": {}}},
+            {"required": ["flip_v"], "properties": {"flip_v": {}}}
+          ]
+        }
+      ]
+    },
+    "ModifierParams": {
+      "type": "object",
+      "properties": {
+        "selector": {"$ref": "#/$defs/Selector"},
+        "mask": {"$ref": "#/$defs/Mask"},
+        "binding": {"$ref": "#/$defs/Binding"},
+        "preserve": {"$ref": "#/$defs/Preserve"},
+        "strength": {"type": "number", "minimum": 0, "maximum": 1},
+        "sharpness": {"type": "number", "minimum": 0},
+        "scheme": {"const": "catmull_clark"},
+        "preview_levels": {"type": "integer", "minimum": 0},
+        "final_levels": {"type": "integer", "minimum": 0},
+        "boundary": {"type": "string", "enum": ["preserve", "smooth"]},
+        "method": {
+          "type": "string",
+          "enum": ["taubin", "laplacian", "planar", "box", "cylindrical", "spherical", "world_tiled"]
+        },
+        "iterations": {"type": "integer", "minimum": 1},
+        "direction": {"$ref": "#/$defs/Direction"},
+        "amount": {"type": "number"},
+        "seed": {"type": "integer", "minimum": 0},
+        "frequency": {"type": "number", "exclusiveMinimum": 0},
+        "angle_deg": {"type": "number", "minimum": 0, "maximum": 180},
+        "target_ratio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "max_error": {"type": "number", "minimum": 0},
+        "offset": {"anyOf": [{"type": "number", "minimum": 0}, {"$ref": "#/$defs/Vec2"}]},
+        "region_offsets": {"type": "array", "items": {"$ref": "#/$defs/RegionOffset"}},
+        "field": {"$ref": "#/$defs/Id"},
+        "mode": {"type": "string", "enum": ["smooth_union", "smooth_difference"]},
+        "k": {"type": "number", "exclusiveMinimum": 0},
+        "edits": {"type": "array", "items": {"$ref": "#/$defs/MeshEdit"}, "minItems": 1},
+        "target": {"$ref": "#/$defs/EditTarget"},
+        "translation": {"$ref": "#/$defs/Vec3"},
+        "rotation_xyzw": {"$ref": "#/$defs/Quaternion"},
+        "scale": {
+          "anyOf": [
+            {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 3, "maxItems": 3},
+            {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 2, "maxItems": 2}
+          ]
+        },
+        "pivot": {"anyOf": [{"$ref": "#/$defs/Vec3"}, {"$ref": "#/$defs/Vec2"}]},
+        "space": {"type": "string", "enum": ["local", "world"]},
+        "radius": {"type": "number", "exclusiveMinimum": 0},
+        "falloff": {"type": "number", "minimum": 0},
+        "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+        "distance_metric": {"type": "string", "enum": ["connected", "euclidean", "geodesic"]},
+        "distance": {"type": "number", "minimum": 0},
+        "scope": {"type": "string", "enum": ["boundary", "selected", "part"]},
+        "max_displacement": {"type": "number", "minimum": 0},
+        "width": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "number", "exclusiveMinimum": 0}]},
+        "segments": {"type": "integer", "minimum": 1},
+        "weighted_normals": {"type": "boolean"},
+        "clamp_overlap": {"type": "boolean"},
+        "breakup": {"$ref": "#/$defs/EdgeBreakup"},
+        "profile": {"type": "number", "minimum": 0, "maximum": 1},
+        "channel": {"$ref": "#/$defs/Id"},
+        "tile_size": {
+          "oneOf": [
+            {"type": "number", "exclusiveMinimum": 0},
+            {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2}
+          ]
+        },
+        "origin": {"$ref": "#/$defs/Vec3"},
+        "axis": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]},
+        "rotate_deg": {"type": "number"},
+        "output": {"type": "string", "enum": ["authored", "preview"]},
+        "flip_u": {"type": "boolean"},
+        "flip_v": {"type": "boolean"}
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "LoftSection": {
+      "type": "object",
+      "oneOf": [{"required": ["profile"]}, {"required": ["pole"]}],
+      "properties": {"profile": {"$ref": "#/$defs/Id"}, "pole": {"$ref": "#/$defs/Vec3"}, "transform": {"$ref": "#/$defs/Transform"}},
+      "additionalProperties": false
+    },
+    "DecalVolume": {
+      "type": "object",
+      "required": ["center", "size"],
+      "properties": {
+        "center": {"$ref": "#/$defs/Vec3"},
+        "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3},
+        "rotation_xyzw": {"$ref": "#/$defs/Quaternion"}
+      },
+      "additionalProperties": false
+    },
+    "Material": {
+      "type": "object",
+      "properties": {
+        "base_color": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4},
+        "metallic": {"type": "number", "minimum": 0, "maximum": 1},
+        "roughness": {"type": "number", "minimum": 0, "maximum": 1},
+        "emissive": {"type": "array", "items": {"type": "number", "minimum": 0}, "minItems": 3, "maxItems": 3},
+        "vertex_tint": {"type": "boolean"},
+        "preview_projection": {
+          "type": "string",
+          "enum": ["local_box", "world_box"],
+          "description": "Viewport shader only. Does not create UV coordinates."
+        },
+        "preview_tile_size": {
+          "oneOf": [
+            {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2},
+            {"type": "number", "exclusiveMinimum": 0}
+          ],
+          "default": 1
+        },
+        "hints": {
+          "type": "object",
+          "properties": {"trim_role": {"type": "string", "minLength": 1}, "preferred_axis": {"$ref": "#/$defs/Axis"}},
+          "additionalProperties": false
+        },
+        "textures": {"$ref": "#/$defs/TextureBindings"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "SnapshotTarget": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/(?:[A-Za-z_][A-Za-z0-9_.-]*/)?(?:[vef]:(?:0|[1-9][0-9]*)|(?:feature|tag):[A-Za-z_][A-Za-z0-9_.-]*))?$",
+      "description": "Part, or an optionally instance-qualified element, feature or tag. Resolve element indices only against the requested snapshot."
+    },
+    "ElementRef": {
+      "type": "object",
+      "required": ["part", "revision", "kind", "indices"],
+      "properties": {
+        "part": {"$ref": "#/$defs/Id"},
+        "instance": {"$ref": "#/$defs/Id"},
+        "revision": {"$ref": "#/$defs/Revision"},
+        "snapshot_hash": {"$ref": "#/$defs/Hash"},
+        "kind": {"type": "string", "enum": ["vertex", "edge", "face"]},
+        "indices": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1, "uniqueItems": true}
+      },
+      "additionalProperties": false
+    },
+    "EditTarget": {
+      "oneOf": [{"$ref": "#/$defs/SnapshotTarget"}, {"$ref": "#/$defs/ElementRef"}, {"$ref": "#/$defs/Selector"}]
+    },
+    "CheckpointProfile": {"type": "string", "enum": ["preview", "final"]},
+    "Polygon": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 3, "uniqueItems": true},
+    "EdgeIndices": {
+      "type": "array",
+      "items": {"type": "integer", "minimum": 0},
+      "minItems": 2,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "Sampler": {
+      "type": "object",
+      "properties": {
+        "wrap_u": {"type": "string", "enum": ["repeat", "clamp", "mirror"]},
+        "wrap_v": {"type": "string", "enum": ["repeat", "clamp", "mirror"]},
+        "min_filter": {"type": "string", "enum": ["nearest", "linear"]},
+        "mag_filter": {"type": "string", "enum": ["nearest", "linear"]}
+      },
+      "additionalProperties": false
+    },
+    "TextureSlot": {"type": "string", "enum": ["albedo", "normal", "roughness", "metallic", "ao", "emissive", "opacity"]},
+    "TextureBinding": {
+      "type": "object",
+      "properties": {
+        "resource": {"$ref": "#/$defs/Id"},
+        "uri": {"type": "string", "minLength": 1},
+        "color_space": {"type": "string", "enum": ["srgb", "linear"]},
+        "normal_convention": {"type": "string", "enum": ["opengl_y_plus", "directx_y_minus"]},
+        "uv_channel": {"$ref": "#/$defs/Id"},
+        "channel_select": {"type": "string", "enum": ["r", "g", "b", "a", "rgb", "rgba"]},
+        "sampler": {"$ref": "#/$defs/Sampler"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {"required": ["resource"], "properties": {"resource": {}}},
+        {"required": ["uri"], "properties": {"uri": {}}}
+      ]
+    },
+    "TextureBindings": {
+      "type": "object",
+      "properties": {
+        "albedo": {"$ref": "#/$defs/TextureBinding"},
+        "normal": {"$ref": "#/$defs/TextureBinding"},
+        "roughness": {"$ref": "#/$defs/TextureBinding"},
+        "metallic": {"$ref": "#/$defs/TextureBinding"},
+        "ao": {"$ref": "#/$defs/TextureBinding"},
+        "emissive": {"$ref": "#/$defs/TextureBinding"},
+        "opacity": {"$ref": "#/$defs/TextureBinding"}
+      },
+      "additionalProperties": false
+    },
+    "MeshEdit": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "position"],
+          "properties": {
+            "op": {"const": "add_vertex"},
+            "position": {"$ref": "#/$defs/Vec3"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {
+            "op": {"const": "move_vertex"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "position": {"$ref": "#/$defs/Vec3"},
+            "translation": {"$ref": "#/$defs/Vec3"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {"required": ["position"], "properties": {"position": {}}},
+            {"required": ["translation"], "properties": {"translation": {}}}
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {
+            "op": {"const": "delete_vertex"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "vertices"],
+          "properties": {
+            "op": {"const": "connect_edge"},
+            "vertices": {"$ref": "#/$defs/EdgeIndices"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {
+            "op": {"const": "split_edge"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "t": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {
+            "op": {"const": "dissolve_edge"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "vertices"],
+          "properties": {
+            "op": {"const": "create_face"},
+            "vertices": {"$ref": "#/$defs/Polygon"},
+            "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {
+            "op": {"const": "delete_face"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "width"],
+          "properties": {
+            "op": {"const": "inset_face"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "tag": {"type": "string", "minLength": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "distance"],
+          "properties": {
+            "op": {"const": "extrude_face"},
+            "tag": {"type": "string", "minLength": 1},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "distance": {"type": "number", "not": {"const": 0}},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {
+            "op": {"const": "transform"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "translation": {"$ref": "#/$defs/Vec3"},
+            "rotation_xyzw": {"$ref": "#/$defs/Quaternion"},
+            "scale": {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 3, "maxItems": 3},
+            "pivot": {"$ref": "#/$defs/Vec3"},
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "anyOf": [
+            {"required": ["translation"], "properties": {"translation": {}}},
+            {"required": ["rotation_xyzw"], "properties": {"rotation_xyzw": {}}},
+            {"required": ["scale"], "properties": {"scale": {}}}
+          ]
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "tag"],
+          "properties": {
+            "op": {"const": "tag"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "tag": {"type": "string", "minLength": 1},
+            "remove": {"type": "boolean"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "EdgeBreakup": {
+      "type": "object",
+      "required": ["amplitude", "scale", "seed"],
+      "properties": {
+        "amplitude": {"type": "number", "minimum": 0},
+        "scale": {"type": "number", "exclusiveMinimum": 0},
+        "seed": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "ResponseMode": {"type": "string", "enum": ["compact", "full"], "default": "compact"},
+    "CaptureTarget": {
+      "oneOf": [
+        {"$ref": "#/$defs/SnapshotTarget"},
+        {"$ref": "#/$defs/ElementRef"},
+        {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        {"$ref": "#/$defs/Selector"},
+        {"$ref": "#/$defs/AnchorRef"},
+        {"$ref": "#/$defs/Bounds"},
+        {
+          "type": "object",
+          "required": ["feature"],
+          "properties": {"feature": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["tag"],
+          "properties": {"tag": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["diagnostic"],
+          "properties": {"diagnostic": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CapturePreset": {
+      "type": "string",
+      "enum": ["quick384", "vision512", "detail768", "review1024", "showcase1080", "sheet4", "custom"]
+    },
+    "CaptureDirection": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["front", "back", "right", "left", "top", "bottom", "iso_fr", "iso_fl", "iso_br", "iso_bl"]
+        },
+        {"$ref": "#/$defs/Direction"}
+      ]
+    },
+    "CaptureStyle": {"type": "string", "enum": ["wireframe", "simple_lit", "textured_lit", "lit_wire", "textured_wire"]},
+    "Projection": {"type": "string", "enum": ["orthographic", "perspective"]},
+    "Rgba": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4},
+    "WireColor": {"oneOf": [{"type": "string", "pattern": "^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$"}, {"$ref": "#/$defs/Rgba"}]},
+    "ViewDistance": {"oneOf": [{"const": "auto"}, {"type": "number", "exclusiveMinimum": 0}]},
+    "CaptureSize": {
+      "oneOf": [
+        {"type": "integer", "minimum": 1},
+        {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2}
+      ]
+    },
+    "FovDegrees": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180}
+  }
+}

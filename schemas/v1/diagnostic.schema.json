@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "diagnostic.schema.json",
+  "title": "Polykeel v1 · Diagnostic and diagnostic report",
+  "description": "A single diagnostic or the report for a scene revision.",
+  "oneOf": [{"$ref": "#/$defs/Diagnostic"}, {"$ref": "#/$defs/DiagnosticReport"}],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"},
+    "Vec2": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "Vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "Direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "not": {"const": [0, 0, 0]}},
+    "Bounds": {
+      "type": "object",
+      "required": ["min", "max"],
+      "properties": {"min": {"$ref": "#/$defs/Vec3"}, "max": {"$ref": "#/$defs/Vec3"}},
+      "additionalProperties": false
+    },
+    "Extensions": {"type": "object", "additionalProperties": true},
+    "Revision": {"type": "integer", "minimum": 0},
+    "Severity": {"type": "string", "enum": ["fatal", "error", "warning", "info"]},
+    "Diagnostic": {
+      "type": "object",
+      "required": [
+        "code",
+        "severity",
+        "parts",
+        "features",
+        "measurement",
+        "threshold",
+        "witness",
+        "bounds",
+        "method",
+        "source_nodes",
+        "suggested_actions",
+        "confidence",
+        "revision"
+      ],
+      "properties": {
+        "diagnostic_id": {"type": "string", "minLength": 1},
+        "check_id": {"$ref": "#/$defs/Id"},
+        "code": {"$ref": "#/$defs/Code"},
+        "severity": {"$ref": "#/$defs/Severity"},
+        "message": {"type": "string", "minLength": 1},
+        "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "features": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "measurement": {"$ref": "#/$defs/Metric"},
+        "threshold": {"$ref": "#/$defs/Metric"},
+        "witness": {"oneOf": [{"$ref": "#/$defs/Witness"}, {"type": "null"}]},
+        "bounds": {"oneOf": [{"$ref": "#/$defs/Bounds"}, {"type": "null"}]},
+        "method": {"type": "string", "minLength": 1},
+        "source_nodes": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "suggested_actions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "revision": {"$ref": "#/$defs/Revision"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Code": {
+      "type": "string",
+      "enum": [
+        "INVALID_GEOMETRY",
+        "DEGENERATE_FACE",
+        "NON_MANIFOLD",
+        "SELF_INTERSECTION",
+        "PENETRATION",
+        "FLOATING",
+        "SUPPORT_LOST",
+        "FLOOR_GAP",
+        "DISCONNECTED",
+        "EXPOSED_COPLANAR",
+        "SWEEP_BLOCKED",
+        "CLEARANCE_BLOCKED",
+        "THIN_FEATURE",
+        "LOD_DEVIATION",
+        "PROFILE_SELF_INTERSECTION",
+        "LATHE_AXIS_CROSSING",
+        "SWEEP_DEGENERATE_TANGENT",
+        "SWEEP_SELF_INTERSECTION",
+        "SOLIDIFY_INVALID_BOUNDARY",
+        "SOLIDIFY_SELF_INTERSECTION",
+        "CHAMFER_WIDTH_EXCEEDED",
+        "CSG_INVALID_INPUT",
+        "CSG_BACKEND_FAILURE",
+        "PROVENANCE_INCOMPLETE",
+        "RESOURCE_BUDGET_EXCEEDED",
+        "SUBDIV_TRANSITION_UNSUPPORTED",
+        "MODIFIER_CYCLE_DETECTED",
+        "CAGE_TOPOLOGY_MISMATCH",
+        "UV_MAPPING_AMBIGUOUS",
+        "UV_REBIND_REQUIRED",
+        "ATTACHMENT_UNRESOLVED",
+        "SCENE_REFERENCE_CYCLE",
+        "REVISION_CONFLICT",
+        "OPERATION_ID_CONFLICT",
+        "INSPECT_FAILED"
+      ]
+    },
+    "Metric": {
+      "oneOf": [
+        {"type": "number"},
+        {
+          "type": "object",
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_.-]*$": {
+              "oneOf": [
+                {"type": "number"},
+                {"type": "string", "minLength": 1},
+                {"type": "boolean"},
+                {"$ref": "#/$defs/Vec2"},
+                {"$ref": "#/$defs/Vec3"}
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {"type": "null"}
+      ]
+    },
+    "Witness": {
+      "type": "object",
+      "properties": {
+        "point": {"$ref": "#/$defs/Vec3"},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}},
+        "normal": {"$ref": "#/$defs/Direction"},
+        "segment": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 2, "maxItems": 2},
+        "polygon": {"type": "array", "items": {"$ref": "#/$defs/Vec3"}, "minItems": 3},
+        "angle_deg": {"type": "number"},
+        "range_deg": {"$ref": "#/$defs/Vec2"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "DiagnosticReport": {
+      "type": "object",
+      "required": ["schema_version", "scene_id", "revision", "diagnostics"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "scene_id": {"$ref": "#/$defs/Id"},
+        "revision": {"$ref": "#/$defs/Revision"},
+        "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/Diagnostic"}},
+        "checks_run": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "skipped_checks": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

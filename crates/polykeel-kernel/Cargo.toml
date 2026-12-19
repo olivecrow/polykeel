@@ -1,0 +1,18 @@
+[package]
+name = "polykeel-kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["csg-rust"]
+csg-rust = ["dep:manifold-rust"]
+
+[dependencies]
+polykeel-core.workspace = true
+polykeel-mesh.workspace = true
+glam.workspace = true
+i_overlay.workspace = true
+manifold-rust = { workspace = true, optional = true }
+rayon.workspace = true
+serde.workspace = true

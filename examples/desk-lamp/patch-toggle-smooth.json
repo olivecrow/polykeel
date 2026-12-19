@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "scene_id": "DeskLamp",
+  "base_revision": 1,
+  "operation_id": "shade_smooth_off_01",
+  "ops": [
+    {"op": "set_modifier_enabled", "part": "shade", "modifier_id": "soften_neck", "enabled": false},
+    {"op": "set_modifier_enabled", "part": "shade", "modifier_id": "shade_subd", "enabled": false}
+  ],
+  "validate": {"scope": "affected", "checks": ["topology"], "reject_on": ["fatal"]},
+  "inspect": {
+    "target": "shade",
+    "views": ["front", "right", "top", "perspective"],
+    "mode": "control_cage",
+    "compare": "base_revision",
+    "lock_camera": true,
+    "size": [1024, 1024]
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "scene_id": "WindowedWall",
+  "units": "m",
+  "materials": {
+    "stone": {
+      "base_color": [0.68, 0.63, 0.54, 1],
+      "roughness": 0.9,
+      "metallic": 0,
+      "preview_projection": "world_box",
+      "preview_tile_size": [1, 1]
+    },
+    "stone_trim": {
+      "base_color": [0.86, 0.79, 0.65, 1],
+      "roughness": 0.78,
+      "metallic": 0,
+      "preview_projection": "world_box",
+      "hints": {"trim_role": "window_sill", "preferred_axis": "+X"}
+    },
+    "wood": {"base_color": [0.37, 0.15, 0.06, 1], "roughness": 0.66, "metallic": 0},
+    "concrete": {"base_color": [0.34, 0.35, 0.37, 1], "roughness": 0.95, "metallic": 0},
+    "iron": {"base_color": [0.16, 0.22, 0.29, 1], "roughness": 0.36, "metallic": 0.85}
+  },
+  "nodes": {
+    "floor_box": {"op": "box", "min": [-0.5, -0.1, -0.5], "size": [5, 0.1, 2.5]},
+    "wall_profile": {
+      "op": "profile",
+      "outer": [[0, 0], [0.5, 0], [0.5, 2.1], [1.5, 2.1], [1.5, 0], [4, 0], [4, 3], [0, 3]],
+      "holes": [{"id": "window", "points": [[2.2, 0.9], [2.2, 2.1], [3.5, 2.1], [3.5, 0.9]]}]
+    },
+    "wall_solid": {"op": "extrude", "profile": "wall_profile", "depth": 0.2, "direction": [0, 0, 1], "caps": "both"},
+    "door_box": {"op": "box", "min": [0.01, 0.01, -0.02], "size": [0.98, 2.08, 0.04]},
+    "trim_box": {"op": "box", "min": [2.2, 0.82, 0.2], "size": [1.3, 0.08, 0.06]},
+    "post_box": {"op": "box", "min": [-0.05, 0, -0.05], "size": [0.1, 1.1, 0.1]}
+  },
+  "parts": {
+    "floor": {"geometry": "floor_box", "material": "concrete", "tags": ["floor"]},
+    "wall": {
+      "geometry": "wall_solid",
+      "material": "stone",
+      "tags": ["wall"],
+      "anchors": {"door_hinge": {"position": [0.5, 0, 0.22], "axis": [0, 1, 0]}}
+    },
+    "door": {
+      "geometry": "door_box",
+      "material": "wood",
+      "tags": ["door"],
+      "anchors": {"hinge": {"position": [0, 0, 0], "axis": [0, 1, 0]}}
+    },
+    "trim": {"geometry": "trim_box", "material": "stone_trim", "tags": ["window_sill"]},
+    "post": {
+      "geometry": "post_box",
+      "material": "iron",
+      "tags": ["obstacle"],
+      "transform": {"translation": [1.06, 0, 0.78]}
+    }
+  },
+  "relations": {
+    "door_mount": {
+      "kind": "attach",
+      "source": {"part": "door", "anchor": "hinge"},
+      "target": {"part": "wall", "anchor": "door_hinge"},
+      "align": "position"
+    },
+    "wall_support": {"kind": "supported_by", "part": "wall", "support": "floor", "mode": "validate"},
+    "post_support": {"kind": "supported_by", "part": "post", "support": "floor", "mode": "validate"}
+  },
+  "checks": {
+    "support": {"kind": "support", "relations": ["wall_support", "post_support"], "max_gap": 0.001, "min_area_ratio": 0.95},
+    "door_sweep": {
+      "kind": "sweep",
+      "part": "door",
+      "pivot": {"part": "door", "anchor": "hinge"},
+      "range_deg": [0, -100],
+      "obstacles": ["post"],
+      "clearance": 0.01,
+      "tolerance": 0.001
+    }
+  }
+}

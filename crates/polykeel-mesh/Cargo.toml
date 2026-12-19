@@ -1,0 +1,10 @@
+[package]
+name = "polykeel-mesh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+polykeel-core.workspace = true
+blake3.workspace = true
+serde.workspace = true

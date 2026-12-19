@@ -1,0 +1,24 @@
+# Rust 워크스페이스의 빌드 결과. 바이너리 재현성을 위해 Cargo.lock은 추적한다.
+/target/
+**/*.rs.bk
+**/*.profraw
+**/*.profdata
+
+# 로컬 캐시와 재생성 가능한 출력만 제외한다.
+/.polykeel/
+/.cache/
+/out/
+/artifacts/
+/coverage/
+
+# SDK의 로컬 의존성과 임시 환경
+**/node_modules/
+**/.venv/
+**/__pycache__/
+**/*.py[cod]
+
+# 편집기와 운영체제의 로컬 상태
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db

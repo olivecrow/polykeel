@@ -1,0 +1,12 @@
+[package]
+name = "polykeel-spatial"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+polykeel-core.workspace = true
+polykeel-mesh.workspace = true
+glam.workspace = true
+rayon.workspace = true
+serde.workspace = true

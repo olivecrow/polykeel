@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "scene_id": "Door",
+  "units": "m",
+  "nodes": {
+    "door_high": {
+      "op": "box",
+      "min": [
+        -0.44,
+        0.0,
+        -0.025
+      ],
+      "size": [
+        0.88,
+        2,
+        0.05
+      ],
+      "chamfer": 0.004
+    },
+    "door.geometry": {
+      "op": "box",
+      "min": [
+        -0.44,
+        0.0,
+        -0.025
+      ],
+      "size": [
+        0.88,
+        2,
+        0.05
+      ]
+    },
+    "handle_high": {
+      "op": "box",
+      "min": [
+        0.22149999999999997,
+        1.036,
+        0.025
+      ],
+      "size": [
+        0.135,
+        0.028,
+        0.065
+      ],
+      "chamfer": 0.006
+    },
+    "handle.geometry": {
+      "op": "box",
+      "min": [
+        0.22149999999999997,
+        1.036,
+        0.025
+      ],
+      "size": [
+        0.135,
+        0.028,
+        0.065
+      ]
+    }
+  },
+  "parts": {
+    "door": {
+      "geometry": "door.geometry",
+      "material": "oak",
+      "variant": "low",
+      "variants": {
+        "low": {
+          "geometry": "door.geometry",
+          "uv_attachments": {
+            "bake_uv": "door_uv"
+          }
+        },
+        "high": {
+          "geometry": "door_high"
+        }
+      }
+    },
+    "handle": {
+      "geometry": "handle.geometry",
+      "material": "bronze",
+      "variant": "low",
+      "variants": {
+        "low": {
+          "geometry": "handle.geometry",
+          "uv_attachments": {
+            "bake_uv": "handle_uv"
+          }
+        },
+        "high": {
+          "geometry": "handle_high"
+        }
+      }
+    }
+  },
+  "materials": {
+    "oak": {
+      "base_color": [
+        0.39,
+        0.19,
+        0.09,
+        1
+      ],
+      "metallic": 0.0,
+      "roughness": 0.5
+    },
+    "bronze": {
+      "base_color": [
+        0.76,
+        0.5,
+        0.22,
+        1
+      ],
+      "metallic": 0.8,
+      "roughness": 0.5
+    }
+  },
+  "resources": {
+    "door_uv": {
+      "kind": "uv_attachment",
+      "uri": "door.uv.json"
+    },
+    "handle_uv": {
+      "kind": "uv_attachment",
+      "uri": "handle.uv.json"
+    }
+  }
+}

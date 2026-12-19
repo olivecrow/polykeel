@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review.schema.json",
+  "title": "Polykeel v1 · Review state and reference images",
+  "description": "Review revisions track image and camera changes independently of the modeling revision.",
+  "oneOf": [
+    {"$ref": "#/$defs/ReviewState"},
+    {"$ref": "#/$defs/ReviewPatchRequest"},
+    {"$ref": "#/$defs/ReviewPatchResult"}
+  ],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"},
+    "Vec2": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "Vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "Direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "not": {"const": [0, 0, 0]}},
+    "Quaternion": {
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 4,
+      "maxItems": 4,
+      "not": {"const": [0, 0, 0, 0]},
+      "description": "Rotation quaternion [x, y, z, w]."
+    },
+    "Extensions": {"type": "object", "additionalProperties": true},
+    "Camera": {
+      "type": "object",
+      "required": ["position", "target"],
+      "properties": {
+        "projection": {"type": "string", "enum": ["perspective", "orthographic"]},
+        "position": {"$ref": "#/$defs/Vec3"},
+        "target": {"$ref": "#/$defs/Vec3"},
+        "up": {"$ref": "#/$defs/Direction"},
+        "fov_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+        "ortho_height": {"type": "number", "exclusiveMinimum": 0},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Artifact": {
+      "type": "object",
+      "required": ["path", "kind"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "revision": {"$ref": "#/$defs/Revision"},
+        "bytes": {"type": "integer", "minimum": 0},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Revision": {"type": "integer", "minimum": 0},
+    "Projection": {"type": "string", "enum": ["orthographic", "perspective"]},
+    "FovDegrees": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+    "WorldPlaneRef": {
+      "type": "object",
+      "required": ["id", "mode", "uri", "position", "rotation_xyzw", "width", "opacity", "depth_mode", "enabled"],
+      "properties": {
+        "id": {"$ref": "#/$defs/Id"},
+        "mode": {"const": "world_plane"},
+        "uri": {"type": "string", "minLength": 1},
+        "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "enabled": {"type": "boolean"},
+        "position": {"$ref": "#/$defs/Vec3"},
+        "rotation_xyzw": {"$ref": "#/$defs/Quaternion"},
+        "width": {"type": "number", "exclusiveMinimum": 0},
+        "height": {"type": "number", "exclusiveMinimum": 0},
+        "preserve_aspect": {"type": "boolean"},
+        "flip_x": {"type": "boolean"},
+        "flip_y": {"type": "boolean"},
+        "double_sided": {"type": "boolean"},
+        "cameras": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "align_part": {"$ref": "#/$defs/Id"},
+        "align_anchor": {"$ref": "#/$defs/Id"},
+        "depth_mode": {"type": "string", "enum": ["behind", "in_scene", "overlay"]},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "CameraOverlayRef": {
+      "type": "object",
+      "required": ["id", "mode", "uri", "camera", "projection", "fit", "opacity", "blend", "depth_mode", "enabled"],
+      "properties": {
+        "id": {"$ref": "#/$defs/Id"},
+        "mode": {"const": "camera_overlay"},
+        "uri": {"type": "string", "minLength": 1},
+        "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "enabled": {"type": "boolean"},
+        "camera": {"$ref": "#/$defs/Id"},
+        "projection": {"$ref": "#/$defs/Projection"},
+        "fov_deg": {"$ref": "#/$defs/FovDegrees"},
+        "ortho_height": {"type": "number", "exclusiveMinimum": 0},
+        "fit": {"type": "string", "enum": ["contain", "cover", "stretch"]},
+        "offset_px": {"$ref": "#/$defs/Vec2"},
+        "scale": {
+          "oneOf": [
+            {"type": "number", "exclusiveMinimum": 0},
+            {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2}
+          ]
+        },
+        "rotation_deg": {"type": "number"},
+        "principal_point": {"$ref": "#/$defs/Vec2"},
+        "crop": {
+          "type": "array",
+          "prefixItems": [
+            {"type": "number", "minimum": 0},
+            {"type": "number", "minimum": 0},
+            {"type": "number", "exclusiveMinimum": 0},
+            {"type": "number", "exclusiveMinimum": 0}
+          ],
+          "items": false,
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "blend": {"type": "string", "enum": ["alpha", "difference", "outline"]},
+        "depth_mode": {"type": "string", "enum": ["behind", "overlay"]},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "ReferenceImage": {"oneOf": [{"$ref": "#/$defs/WorldPlaneRef"}, {"$ref": "#/$defs/CameraOverlayRef"}]},
+    "ReferenceChanges": {
+      "description": "Update the existing image without changing its ID or mode. Revalidate the merged image in its original mode.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "uri": {"type": "string", "minLength": 1},
+            "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+            "enabled": {"type": "boolean"},
+            "position": {"$ref": "#/$defs/Vec3"},
+            "rotation_xyzw": {"$ref": "#/$defs/Quaternion"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "preserve_aspect": {"type": "boolean"},
+            "flip_x": {"type": "boolean"},
+            "flip_y": {"type": "boolean"},
+            "double_sided": {"type": "boolean"},
+            "cameras": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+            "align_part": {"$ref": "#/$defs/Id"},
+            "align_anchor": {"$ref": "#/$defs/Id"},
+            "depth_mode": {"type": "string", "enum": ["behind", "in_scene", "overlay"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "minProperties": 1
+        },
+        {
+          "type": "object",
+          "properties": {
+            "uri": {"type": "string", "minLength": 1},
+            "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+            "enabled": {"type": "boolean"},
+            "camera": {"$ref": "#/$defs/Id"},
+            "projection": {"$ref": "#/$defs/Projection"},
+            "fov_deg": {"$ref": "#/$defs/FovDegrees"},
+            "ortho_height": {"type": "number", "exclusiveMinimum": 0},
+            "fit": {"type": "string", "enum": ["contain", "cover", "stretch"]},
+            "offset_px": {"$ref": "#/$defs/Vec2"},
+            "scale": {
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0},
+                {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0},
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              ]
+            },
+            "rotation_deg": {"type": "number"},
+            "principal_point": {"$ref": "#/$defs/Vec2"},
+            "crop": {
+              "type": "array",
+              "prefixItems": [
+                {"type": "number", "minimum": 0},
+                {"type": "number", "minimum": 0},
+                {"type": "number", "exclusiveMinimum": 0},
+                {"type": "number", "exclusiveMinimum": 0}
+              ],
+              "items": false,
+              "minItems": 4,
+              "maxItems": 4
+            },
+            "blend": {"type": "string", "enum": ["alpha", "difference", "outline"]},
+            "depth_mode": {"type": "string", "enum": ["behind", "overlay"]},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false,
+          "minProperties": 1
+        }
+      ]
+    },
+    "ReviewOperation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "image"],
+          "properties": {
+            "op": {"const": "add_reference_image"},
+            "image": {"$ref": "#/$defs/ReferenceImage"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "id", "changes"],
+          "properties": {
+            "op": {"const": "update_reference_image"},
+            "id": {"$ref": "#/$defs/Id"},
+            "changes": {"$ref": "#/$defs/ReferenceChanges"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "id"],
+          "properties": {
+            "op": {"const": "remove_reference_image"},
+            "id": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op"],
+          "properties": {"op": {"const": "clear_reference_images"}, "extensions": {"$ref": "#/$defs/Extensions"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "camera", "reference_id"],
+          "properties": {
+            "op": {"const": "align_camera"},
+            "camera": {"$ref": "#/$defs/Id"},
+            "reference_id": {"$ref": "#/$defs/Id"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ReviewState": {
+      "type": "object",
+      "required": ["schema_version", "scene_id", "review_revision", "reference_images"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "scene_id": {"$ref": "#/$defs/Id"},
+        "review_revision": {"$ref": "#/$defs/Revision"},
+        "reference_images": {"type": "array", "items": {"$ref": "#/$defs/ReferenceImage"}},
+        "cameras": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Camera"}},
+          "additionalProperties": false
+        },
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "ReviewPatchRequest": {
+      "type": "object",
+      "required": ["schema_version", "scene_id", "base_review_revision", "operation_id", "ops"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "scene_id": {"$ref": "#/$defs/Id"},
+        "base_review_revision": {"$ref": "#/$defs/Revision"},
+        "operation_id": {"type": "string", "minLength": 1},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/ReviewOperation"}, "minItems": 1},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "ReviewPatchResult": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scene_id",
+        "operation_id",
+        "applied",
+        "base_review_revision",
+        "new_review_revision",
+        "reference_images"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "scene_id": {"$ref": "#/$defs/Id"},
+        "base_review_revision": {"$ref": "#/$defs/Revision"},
+        "operation_id": {"type": "string", "minLength": 1},
+        "applied": {"type": "boolean"},
+        "new_review_revision": {"$ref": "#/$defs/Revision"},
+        "reference_images": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/Artifact"}},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

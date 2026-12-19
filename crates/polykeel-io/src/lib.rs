@@ -1,0 +1,60 @@
+//! File-only mesh interchange and versioned build publication.
+#![forbid(unsafe_code)]
+
+pub mod gltf_io;
+pub mod handoff_io;
+pub mod obj_io;
+pub mod publish;
+pub mod texture_io;
+pub mod types;
+
+pub use gltf_io::*;
+pub use handoff_io::*;
+pub use obj_io::*;
+pub use publish::compile_and_publish;
+pub use texture_io::*;
+pub use types::*;
+
+use polykeel_core::{DiagnosticCode, PolykeelError};
+use std::{
+    fmt::Display,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+pub type Result<T> = std::result::Result<T, PolykeelError>;
+
+fn invalid(message: impl Display) -> PolykeelError {
+    PolykeelError::Diagnostic {
+        code: DiagnosticCode::InvalidGeometry,
+        message: message.to_string(),
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|e| invalid(format!("{}: {e}", path.display())))
+}
+
+fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
+    fs::write(path, data).map_err(|e| invalid(format!("{}: {e}", path.display())))
+}
+
+fn relative_file(base: &Path, name: &str) -> Result<PathBuf> {
+    let path = Path::new(name);
+    if path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        || name.contains(':')
+    {
+        return Err(invalid("invalid companion path"));
+    }
+    let base = base.canonicalize().map_err(invalid)?;
+    let root = base
+        .parent()
+        .ok_or_else(|| invalid("missing companion directory"))?;
+    let file = root.join(path).canonicalize().map_err(invalid)?;
+    if !file.starts_with(root) || !file.is_file() {
+        return Err(invalid("invalid companion file"));
+    }
+    Ok(file)
+}

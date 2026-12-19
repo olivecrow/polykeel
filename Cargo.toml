@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/polykeel-core",
+    "crates/polykeel-ir",
+    "crates/polykeel-mesh",
+    "crates/polykeel-kernel",
+    "crates/polykeel-field",
+    "crates/polykeel-spatial",
+    "crates/polykeel-lint",
+    "crates/polykeel-io",
+    "crates/polykeel-render",
+    "crates/polykeel-engine",
+    "crates/polykeel-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+
+[workspace.dependencies]
+polykeel-core = { path = "crates/polykeel-core" }
+polykeel-ir = { path = "crates/polykeel-ir" }
+polykeel-mesh = { path = "crates/polykeel-mesh" }
+polykeel-kernel = { path = "crates/polykeel-kernel" }
+polykeel-field = { path = "crates/polykeel-field" }
+polykeel-spatial = { path = "crates/polykeel-spatial" }
+polykeel-lint = { path = "crates/polykeel-lint" }
+polykeel-io = { path = "crates/polykeel-io" }
+polykeel-render = { path = "crates/polykeel-render" }
+polykeel-engine = { path = "crates/polykeel-engine" }
+
+# Pure-Rust workspace dependencies (0 C/C++ compiler calls, 0 GUI/winit)
+blake3 = { version = "=0.3.1", default-features = false, features = ["std", "pure"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"] }
+fast-surface-nets = "0.2.1"
+fontdue = "0.9"
+glam = { version = "0.30", features = ["serde"] }
+gltf = { version = "1.4", default-features = false, features = ["import", "names", "extras", "utils"] }
+gltf-json = { version = "1.4", features = ["names", "extras"] }
+i_overlay = "9.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+manifold-rust = "0.19"
+png = "0.18"
+pollster = "0.4"
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tiny-skia = "0.12"
+tracing = "0.1"
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "counters"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }

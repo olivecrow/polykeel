@@ -1,0 +1,27 @@
+[package]
+name = "polykeel-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "polykeel"
+path = "src/main.rs"
+
+[dependencies]
+polykeel-core.workspace = true
+polykeel-ir.workspace = true
+polykeel-engine.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+manifold-rust.workspace = true
+png.workspace = true
+pollster.workspace = true
+wgpu.workspace = true

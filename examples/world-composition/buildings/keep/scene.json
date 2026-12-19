@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "scene_id": "KeepGuide",
+  "workflow_stage": "graybox",
+  "nodes": {"mass": {"op": "box", "min": [-2.5, 0, -2.5], "size": [5, 7, 5]}},
+  "parts": {"keep": {"geometry": "mass", "detail_tier": "graybox"}}
+}

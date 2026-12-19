@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "scene_id": "DeskLamp",
+  "units": "m",
+  "materials": {
+    "base_metal": {"base_color": [0.09, 0.13, 0.16, 1], "metallic": 0.82, "roughness": 0.28},
+    "vent_metal": {"base_color": [0.035, 0.045, 0.05, 1], "metallic": 0.7, "roughness": 0.56},
+    "brass": {"base_color": [0.76, 0.47, 0.18, 1], "metallic": 0.92, "roughness": 0.32},
+    "enamel": {"base_color": [0.12, 0.38, 0.35, 1], "metallic": 0.2, "roughness": 0.23}
+  },
+  "nodes": {
+    "base_disk": {"op": "disk", "center": [0, 0.01, 0], "radius": 0.12, "normal": [0, 1, 0], "segments": 96},
+    "base_solid": {"op": "solidify", "input": "base_disk", "mode": "planar", "thickness": 0.02, "offset": 0, "fill_rim": true},
+    "vent_cutter": {
+      "op": "cylinder",
+      "center": [0.09, 0.01, 0],
+      "axis": [0, 1, 0],
+      "radius": 0.006,
+      "height": 0.04,
+      "segments": 24
+    },
+    "vent_ring": {
+      "op": "radial_array",
+      "input": "vent_cutter",
+      "center": [0, 0.01, 0],
+      "axis": [0, 1, 0],
+      "count": 12,
+      "angle_deg": 360,
+      "include_end": false
+    },
+    "base_vented": {"op": "subtract", "base": "base_solid", "cutters": ["vent_ring"], "cut_tag": "vent_inner"},
+    "arm_section": {
+      "op": "profile",
+      "outer": [
+        [0.01, 0],
+        [0.00866, 0.005],
+        [0.005, 0.00866],
+        [0, 0.01],
+        [-0.005, 0.00866],
+        [-0.00866, 0.005],
+        [-0.01, 0],
+        [-0.00866, -0.005],
+        [-0.005, -0.00866],
+        [0, -0.01],
+        [0.005, -0.00866],
+        [0.00866, -0.005]
+      ]
+    },
+    "arm_sweep": {
+      "op": "sweep",
+      "profile": "arm_section",
+      "path": {"kind": "cubic_bezier", "points": [[0, 0, 0], [0, 0.48, 0], [0.24, 0.48, 0], [0.24, 0.32, 0]]},
+      "frame": "bishop",
+      "up_hint": [0, 0, 1],
+      "segments": 64,
+      "caps": "both"
+    },
+    "shade_lathe": {
+      "op": "lathe",
+      "profile_rh": [[0, -0.008], [0.019, -0.008], [0.084, -0.11], [0.09, -0.11], [0.023, 0], [0, 0]],
+      "angle_deg": 360,
+      "segments": 96,
+      "mode": "solid",
+      "axis": [0, 1, 0],
+      "tags_by_role": {"lathe.band.2": ["shade_rim"], "lathe.band.4": ["shade_neck"]}
+    }
+  },
+  "parts": {
+    "base": {
+      "geometry": "base_vented",
+      "material": "base_metal",
+      "tags": ["base"],
+      "anchors": {"arm_socket": {"position": [0, 0.02, 0], "axis": [0, 1, 0]}},
+      "material_overrides": [
+        {
+          "selector": {
+            "domain": "face",
+            "where": {"semantic": {"tag": "vent_inner"}},
+            "guard": {"min_mapping": "traced", "allow_split": true, "allow_merged": false}
+          },
+          "material": "vent_metal"
+        }
+      ]
+    },
+    "arm": {
+      "geometry": "arm_sweep",
+      "material": "brass",
+      "tags": ["arm"],
+      "anchors": {
+        "foot": {"position": [0, 0, 0], "axis": [0, 1, 0]},
+        "tip": {"position": [0.24, 0.32, 0], "axis": [0, -1, 0]}
+      }
+    },
+    "shade": {
+      "geometry": "shade_lathe",
+      "material": "enamel",
+      "tags": ["shade"],
+      "anchors": {"neck": {"position": [0, 0, 0], "axis": [0, -1, 0]}},
+      "modifiers": [
+        {
+          "id": "rim_crease",
+          "enabled": true,
+          "kind": "crease",
+          "selector": {
+            "domain": "edge",
+            "where": {"and": [{"semantic": {"tag": "shade_rim"}}, {"geometric": {"kind": "sharp", "min_angle_deg": 45}}]}
+          },
+          "binding": "semantic",
+          "sharpness": 2.0
+        },
+        {
+          "id": "shade_subd",
+          "enabled": true,
+          "kind": "subdivide",
+          "scheme": "catmull_clark",
+          "preview_levels": 1,
+          "final_levels": 2,
+          "boundary": "preserve"
+        },
+        {
+          "id": "soften_neck",
+          "enabled": true,
+          "kind": "fair",
+          "method": "taubin",
+          "iterations": 3,
+          "strength": 0.4,
+          "mask": {
+            "space": "local",
+            "shape": "sphere",
+            "center": [0, -0.004, 0],
+            "radius": 0.028,
+            "falloff": 0.014,
+            "curve": "smoothstep",
+            "distance_metric": "euclidean",
+            "invert": false
+          },
+          "preserve": ["anchors", "creases", "boundary"]
+        },
+        {"id": "shade_normals", "enabled": true, "kind": "smooth_shading", "angle_deg": 55}
+      ]
+    }
+  },
+  "relations": {
+    "arm_mount": {
+      "kind": "attach",
+      "source": {"part": "arm", "anchor": "foot"},
+      "target": {"part": "base", "anchor": "arm_socket"},
+      "align": "position"
+    },
+    "shade_mount": {
+      "kind": "attach",
+      "source": {"part": "shade", "anchor": "neck"},
+      "target": {"part": "arm", "anchor": "tip"},
+      "align": "position"
+    }
+  },
+  "checks": {"topology": {"kind": "topology", "parts": ["base", "arm", "shade"]}}
+}

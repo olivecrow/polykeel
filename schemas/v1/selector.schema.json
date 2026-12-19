@@ -1,0 +1,364 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "selector.schema.json",
+  "title": "Polykeel v1 · Selector",
+  "description": "A selector predicate, snapshot shorthand or explicit element reference. Apply guards after selection.",
+  "oneOf": [{"$ref": "#/$defs/Selector"}, {"$ref": "#/$defs/SnapshotTarget"}, {"$ref": "#/$defs/ElementRef"}],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"},
+    "Vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "Direction": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "not": {"const": [0, 0, 0]}},
+    "Bounds": {
+      "type": "object",
+      "required": ["min", "max"],
+      "properties": {"min": {"$ref": "#/$defs/Vec3"}, "max": {"$ref": "#/$defs/Vec3"}},
+      "additionalProperties": false
+    },
+    "Extensions": {"type": "object", "additionalProperties": true},
+    "Selector": {
+      "type": "object",
+      "required": ["domain", "where"],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "enum": ["part", "instance", "feature", "face_group", "face", "edge", "vertex", "anchor"]
+        },
+        "space": {"type": "string", "enum": ["local", "world"], "default": "local"},
+        "scope": {
+          "type": "object",
+          "properties": {
+            "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true},
+            "bounds": {"$ref": "#/$defs/Bounds"}
+          },
+          "additionalProperties": false
+        },
+        "where": {"$ref": "#/$defs/Where"},
+        "guard": {"$ref": "#/$defs/Guard"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Where": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["semantic"],
+          "properties": {"semantic": {"$ref": "#/$defs/Semantic"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["geometric"],
+          "properties": {"geometric": {"$ref": "#/$defs/Geometric"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["relational"],
+          "properties": {"relational": {"$ref": "#/$defs/Relational"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["and"],
+          "properties": {"and": {"type": "array", "items": {"$ref": "#/$defs/Where"}, "minItems": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["or"],
+          "properties": {"or": {"type": "array", "items": {"$ref": "#/$defs/Where"}, "minItems": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["not"],
+          "properties": {"not": {"$ref": "#/$defs/Where"}},
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Semantic": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "origin": {"type": "string", "minLength": 1},
+        "generated_by": {"$ref": "#/$defs/Id"},
+        "material": {"$ref": "#/$defs/Id"},
+        "face_group": {"$ref": "#/$defs/Id"}
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "Geometric": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "normal", "angle_deg"],
+          "properties": {
+            "kind": {"const": "normal_within"},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "angle_deg": {"type": "number", "minimum": 0, "maximum": 180}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "top"},
+            "axis": {"$ref": "#/$defs/Direction"},
+            "tolerance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"enum": ["boundary", "convex", "concave"]}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "cut_boundary"}, "tag": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "sharp"}, "min_angle_deg": {"type": "number", "minimum": 0, "maximum": 180}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "area"},
+            "min": {"type": "number", "minimum": 0},
+            "max": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false,
+          "minProperties": 2
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "length"},
+            "min": {"type": "number", "minimum": 0},
+            "max": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false,
+          "minProperties": 2
+        },
+        {
+          "type": "object",
+          "required": ["kind", "bounds"],
+          "properties": {
+            "kind": {"const": "bounds"},
+            "bounds": {"$ref": "#/$defs/Bounds"},
+            "mode": {"type": "string", "enum": ["inside", "intersects"]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "exposed"},
+            "direction": {"$ref": "#/$defs/Direction"},
+            "tolerance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "crease"},
+            "min": {"type": "number", "minimum": 0},
+            "max": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "uv_seam"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {"kind": {"const": "hard_edge"}},
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Relational": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "supported_by"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "attached_to"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "adjacent_to"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]},
+            "tolerance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"const": "inside"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "target", "max_distance"],
+          "properties": {
+            "kind": {"const": "near"},
+            "target": {"oneOf": [{"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/Selector"}]},
+            "max_distance": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Guard": {
+      "type": "object",
+      "properties": {
+        "expected_count": {
+          "oneOf": [
+            {"type": "integer", "minimum": 0},
+            {
+              "type": "object",
+              "required": ["min", "max"],
+              "properties": {"min": {"type": "integer", "minimum": 0}, "max": {"type": "integer", "minimum": 0}},
+              "additionalProperties": false
+            }
+          ]
+        },
+        "min_mapping": {"type": "string", "enum": ["exact", "traced", "projected"]},
+        "allow_split": {"type": "boolean"},
+        "allow_merged": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "SpatialMask": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["space", "shape", "center", "radius", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "sphere"},
+            "center": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["space", "shape", "min", "size", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "box"},
+            "min": {"$ref": "#/$defs/Vec3"},
+            "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["space", "shape", "start", "end", "radius", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "capsule"},
+            "start": {"$ref": "#/$defs/Vec3"},
+            "end": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["space", "shape", "origin", "normal", "falloff", "curve"],
+          "properties": {
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "shape": {"const": "plane"},
+            "origin": {"$ref": "#/$defs/Vec3"},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "falloff": {"type": "number", "minimum": 0},
+            "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "invert": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Mask": {"$ref": "#/$defs/SpatialMask"},
+    "Hash": {"type": "string", "pattern": "^blake3:[0-9a-f]{64}$"},
+    "Revision": {"type": "integer", "minimum": 0},
+    "SnapshotTarget": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/(?:[A-Za-z_][A-Za-z0-9_.-]*/)?(?:[vef]:(?:0|[1-9][0-9]*)|(?:feature|tag):[A-Za-z_][A-Za-z0-9_.-]*))?$",
+      "description": "Part, or an optionally instance-qualified element, feature or tag. Resolve element indices only against the requested snapshot."
+    },
+    "ElementRef": {
+      "type": "object",
+      "required": ["part", "revision", "kind", "indices"],
+      "properties": {
+        "part": {"$ref": "#/$defs/Id"},
+        "instance": {"$ref": "#/$defs/Id"},
+        "revision": {"$ref": "#/$defs/Revision"},
+        "snapshot_hash": {"$ref": "#/$defs/Hash"},
+        "kind": {"type": "string", "enum": ["vertex", "edge", "face"]},
+        "indices": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1, "uniqueItems": true}
+      },
+      "additionalProperties": false
+    }
+  }
+}

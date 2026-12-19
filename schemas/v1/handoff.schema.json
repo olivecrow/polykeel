@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "handoff.schema.json",
+  "title": "Polykeel v1 · External UV and bake handoff",
+  "description": "Exchange meshes and corner attributes with external tools. Verify hashes, index coverage, pair identity and cage correspondence against the referenced meshes.",
+  "oneOf": [{"$ref": "#/$defs/UvHandoffExport"}, {"$ref": "#/$defs/UvAttachment"}, {"$ref": "#/$defs/BakeHandoff"}],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$"},
+    "Vec2": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "Vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "Extensions": {"type": "object", "additionalProperties": true},
+    "Hash": {"type": "string", "pattern": "^blake3:[0-9a-f]{64}$"},
+    "Axis": {"type": "string", "enum": ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]},
+    "Pivot": {
+      "oneOf": [
+        {"type": "string", "enum": ["preserve", "origin", "bottom_center", "bounds_center", "anchor"]},
+        {"$ref": "#/$defs/Vec3"}
+      ]
+    },
+    "Coordinates": {
+      "type": "object",
+      "required": ["handedness", "up", "forward", "unit"],
+      "properties": {
+        "handedness": {"type": "string", "enum": ["RH", "LH"]},
+        "up": {"$ref": "#/$defs/Axis"},
+        "forward": {"$ref": "#/$defs/Axis"},
+        "unit": {"type": "string", "enum": ["m", "cm"]}
+      },
+      "additionalProperties": false
+    },
+    "Variant": {"type": "string", "enum": ["default", "high", "low", "collision", "proxy"]},
+    "UvBindingStatus": {"type": "string", "enum": ["none", "attached", "derived", "rebind_required"]},
+    "EdgeRef": {
+      "oneOf": [
+        {"$ref": "#/$defs/Id"},
+        {
+          "type": "array",
+          "items": {"type": "integer", "minimum": 0},
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true
+        }
+      ]
+    },
+    "UvHandoffExport": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "kind",
+        "asset_id",
+        "part_id",
+        "variant",
+        "geometry_hash",
+        "topology_hash",
+        "corner_count",
+        "mesh_path",
+        "corner_map_path",
+        "material_slots",
+        "feature_groups"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "uv_handoff_export"},
+        "asset_id": {"$ref": "#/$defs/Id"},
+        "part_id": {"$ref": "#/$defs/Id"},
+        "variant": {"$ref": "#/$defs/Variant"},
+        "geometry_hash": {"$ref": "#/$defs/Hash"},
+        "topology_hash": {"$ref": "#/$defs/Hash"},
+        "corner_count": {"type": "integer", "minimum": 1},
+        "mesh_path": {"type": "string", "minLength": 1},
+        "corner_map_path": {"type": "string", "minLength": 1},
+        "material_slots": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "feature_groups": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "uv_seam_edges": {"type": "array", "items": {"$ref": "#/$defs/EdgeRef"}, "uniqueItems": true},
+        "hard_edges": {"type": "array", "items": {"$ref": "#/$defs/EdgeRef"}, "uniqueItems": true},
+        "existing_uv_channels": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "authored_uv_channels": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "UvAttachment": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "kind",
+        "part_id",
+        "variant",
+        "source_topology_hash",
+        "source_geometry_hash",
+        "channel",
+        "encoding",
+        "indexing",
+        "corner_map",
+        "data"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "uv_attachment"},
+        "part_id": {"$ref": "#/$defs/Id"},
+        "variant": {"$ref": "#/$defs/Variant"},
+        "source_topology_hash": {"$ref": "#/$defs/Hash"},
+        "source_geometry_hash": {"$ref": "#/$defs/Hash"},
+        "channel": {"$ref": "#/$defs/Id"},
+        "encoding": {"const": "float32x2"},
+        "indexing": {"const": "corner"},
+        "corner_map": {
+          "oneOf": [
+            {"type": "string", "minLength": 1},
+            {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1, "uniqueItems": true}
+          ]
+        },
+        "data": {
+          "oneOf": [
+            {"type": "string", "minLength": 1},
+            {"type": "array", "items": {"$ref": "#/$defs/Vec2"}, "minItems": 1}
+          ]
+        },
+        "source_tool": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["attached", "derived"], "default": "attached"},
+        "derived_transform": {"type": "array", "items": {"$ref": "#/$defs/UvTransform"}},
+        "channel_source": {"type": "string", "enum": ["external", "uv_project"]},
+        "corner_mapping_hash": {"$ref": "#/$defs/Hash"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "HighPoly": {
+      "type": "object",
+      "required": ["path", "geometry_hash", "topology_hash"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "geometry_hash": {"$ref": "#/$defs/Hash"},
+        "topology_hash": {"$ref": "#/$defs/Hash"}
+      },
+      "additionalProperties": false
+    },
+    "LowPoly": {
+      "type": "object",
+      "required": ["path", "geometry_hash", "topology_hash", "uv_binding_status"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "geometry_hash": {"$ref": "#/$defs/Hash"},
+        "topology_hash": {"$ref": "#/$defs/Hash"},
+        "uv_binding_status": {"$ref": "#/$defs/UvBindingStatus"}
+      },
+      "additionalProperties": false
+    },
+    "Cage": {
+      "type": "object",
+      "required": ["path", "source", "topology_hash"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "source": {"const": "low_poly"},
+        "topology_hash": {"$ref": "#/$defs/Hash"}
+      },
+      "additionalProperties": false
+    },
+    "BakePair": {
+      "type": "object",
+      "required": ["part_id", "pair_id", "pivot", "high_poly", "low_poly", "id_mapping", "material_slots"],
+      "properties": {
+        "part_id": {"$ref": "#/$defs/Id"},
+        "pair_id": {"$ref": "#/$defs/Id"},
+        "pivot": {"$ref": "#/$defs/Pivot"},
+        "pivot_anchor": {"$ref": "#/$defs/Id"},
+        "high_poly": {"$ref": "#/$defs/HighPoly"},
+        "low_poly": {"$ref": "#/$defs/LowPoly"},
+        "cage": {"$ref": "#/$defs/Cage"},
+        "id_mapping": {
+          "type": "object",
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_.-]*$": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "integer", "minimum": 0}]}
+          },
+          "additionalProperties": false
+        },
+        "material_slots": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false,
+      "if": {"properties": {"pivot": {"const": "anchor"}}},
+      "then": {"properties": {"pivot_anchor": {"$ref": "#/$defs/Id"}}, "required": ["pivot_anchor"]}
+    },
+    "BakeHandoff": {
+      "type": "object",
+      "required": ["schema_version", "kind", "asset_id", "coordinates", "pairs"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "bake_handoff"},
+        "asset_id": {"$ref": "#/$defs/Id"},
+        "coordinates": {"$ref": "#/$defs/Coordinates"},
+        "pairs": {"type": "array", "items": {"$ref": "#/$defs/BakePair"}, "minItems": 1},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "UvTransform": {
+      "type": "object",
+      "properties": {
+        "channel": {"$ref": "#/$defs/Id"},
+        "scale": {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 2, "maxItems": 2},
+        "offset": {"$ref": "#/$defs/Vec2"},
+        "rotate_deg": {"type": "number"},
+        "flip_u": {"type": "boolean"},
+        "flip_v": {"type": "boolean"},
+        "pivot": {"$ref": "#/$defs/Vec2"}
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {"required": ["scale"], "properties": {"scale": {}}},
+        {"required": ["offset"], "properties": {"offset": {}}},
+        {"required": ["rotate_deg"], "properties": {"rotate_deg": {}}},
+        {"required": ["flip_u"], "properties": {"flip_u": {}}},
+        {"required": ["flip_v"], "properties": {"flip_v": {}}}
+      ]
+    }
+  }
+}

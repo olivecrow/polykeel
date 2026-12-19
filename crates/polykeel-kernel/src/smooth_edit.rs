@@ -1,0 +1,622 @@
+pub use crate::bevel::{Breakup, bevel, bevel_edges, edge_curve, edge_finish};
+pub use crate::edit::{MeshEdit, mesh_edit, poly_build};
+use crate::modifiers_hard::geometric_normals;
+pub use crate::subdivision::subdivide_catmull_clark;
+use crate::*;
+use glam::DQuat;
+use polykeel_mesh::{Edge, edge_key};
+use rayon::prelude::*;
+use std::collections::{BTreeSet, HashMap};
+
+pub type VertexSet = BTreeSet<u32>;
+#[derive(Clone, Copy, Debug)]
+pub enum MaskShape {
+    Sphere {
+        center: DVec3,
+        radius: f64,
+    },
+    Box {
+        center: DVec3,
+        size: DVec3,
+    },
+    Capsule {
+        start: DVec3,
+        end: DVec3,
+        radius: f64,
+    },
+    Plane {
+        origin: DVec3,
+        normal: DVec3,
+    },
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Falloff {
+    Linear,
+    Smoothstep,
+    Constant,
+}
+impl Falloff {
+    fn weight(self, t: f64) -> f64 {
+        let t = t.clamp(0., 1.);
+        match self {
+            Self::Linear => t,
+            Self::Smoothstep => t * t * (3. - 2. * t),
+            Self::Constant => f64::from(t > 0.),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistanceMode {
+    Euclidean,
+    Connected,
+}
+#[derive(Clone, Debug)]
+pub struct SpatialFalloffMask {
+    pub shape: MaskShape,
+    pub falloff: f64,
+    pub curve: Falloff,
+    pub invert: bool,
+    pub distance: DistanceMode,
+    pub strength: f64,
+    pub preserve: VertexSet,
+}
+fn neighbors(m: &PolyMesh) -> Result<Vec<Vec<u32>>> {
+    let mut adj = vec![vec![]; m.vertices.len()];
+    for &(a, b) in m.adjacency()?.incidence.keys() {
+        adj[a as usize].push(b);
+        adj[b as usize].push(a);
+    }
+    Ok(adj)
+}
+fn components(m: &PolyMesh, preserve: &VertexSet) -> Result<Vec<usize>> {
+    let adj = neighbors(m)?;
+    let mut roots = vec![usize::MAX; adj.len()];
+    for i in 0..adj.len() {
+        if preserve.contains(&(i as u32)) || roots[i] != usize::MAX {
+            continue;
+        }
+        let mut queue = vec![i];
+        roots[i] = i;
+        while let Some(j) = queue.pop() {
+            for &k in &adj[j] {
+                if roots[k as usize] == usize::MAX && !preserve.contains(&k) {
+                    roots[k as usize] = i;
+                    queue.push(k as usize);
+                }
+            }
+        }
+    }
+    Ok(roots)
+}
+impl SpatialFalloffMask {
+    fn weight(&self, d: f64) -> f64 {
+        let w = if d <= 0. {
+            1.
+        } else if d >= self.falloff {
+            0.
+        } else {
+            self.curve.weight(1. - d / self.falloff)
+        };
+        self.strength * if self.invert { 1. - w } else { w }
+    }
+    /// Connected masks extend only over components containing a core sample.
+    pub fn weights(&self, m: &PolyMesh) -> Result<Vec<f64>> {
+        match self.shape {
+            MaskShape::Sphere { radius, .. } | MaskShape::Capsule { radius, .. } => {
+                positive(&[radius])?
+            }
+            MaskShape::Box { size, .. } => positive(&size.to_array())?,
+            MaskShape::Plane { normal, .. } => {
+                unit(normal)?;
+            }
+        }
+        if self.falloff < 0. || !self.falloff.is_finite() || !(0.0..=1.).contains(&self.strength) {
+            return Err(Invalid("invalid falloff"));
+        }
+        let mut distances = vec![];
+        for &p in &m.vertices {
+            let d = match self.shape {
+                MaskShape::Sphere { center, radius } => p.distance(center) - radius,
+                MaskShape::Box { center, size } => {
+                    let q = (p - center).abs() - size * 0.5;
+                    q.max(DVec3::ZERO).length() + q.max_element().min(0.)
+                }
+                MaskShape::Capsule { start, end, radius } => {
+                    let v = end - start;
+                    let t = if v == DVec3::ZERO {
+                        0.
+                    } else {
+                        ((p - start).dot(v) / v.length_squared()).clamp(0., 1.)
+                    };
+                    p.distance(start + t * v) - radius
+                }
+                MaskShape::Plane { origin, normal } => (p - origin).dot(unit(normal)?),
+            };
+            if !d.is_finite() {
+                return Err(PolykeelError::NonFinite);
+            }
+            distances.push(d);
+        }
+        let connected = self.distance == DistanceMode::Connected;
+        let roots = if connected {
+            components(m, &self.preserve)?
+        } else {
+            vec![0; m.vertices.len()]
+        };
+        let selected: BTreeSet<_> = if connected {
+            distances
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| **d <= 0.)
+                .map(|(i, _)| roots[i])
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        Ok(distances
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| {
+                if self.preserve.contains(&(i as u32)) {
+                    return 0.;
+                }
+                if connected && !selected.contains(&roots[i]) {
+                    return if self.invert { self.strength } else { 0. };
+                }
+                self.weight(d)
+            })
+            .collect())
+    }
+}
+fn weights(m: &PolyMesh, mask: Option<&SpatialFalloffMask>) -> Result<Vec<f64>> {
+    if let Some(mask) = mask {
+        mask.weights(m)
+    } else {
+        Ok(vec![1.; m.vertices.len()])
+    }
+}
+fn deformed(m: &PolyMesh, v: Vec<DVec3>) -> Result<PolyMesh> {
+    if v.iter().any(|p| !p.is_finite()) {
+        return Err(PolykeelError::NonFinite);
+    }
+    let mut out = m.clone();
+    for f in &mut out.faces {
+        if f.vertices
+            .iter()
+            .any(|&i| v[i as usize] != m.vertices[i as usize])
+        {
+            normal(&v, &f.vertices)?;
+            for c in &mut f.corners {
+                c.normal = None;
+            }
+        }
+    }
+    out.vertices = v;
+    Ok(out)
+}
+#[allow(clippy::too_many_arguments)]
+pub fn soft_move(
+    m: &PolyMesh,
+    seeds: &[u32],
+    translation: DVec3,
+    rotation: DQuat,
+    scale: DVec3,
+    pivot: DVec3,
+    radius: f64,
+    falloff: Falloff,
+    connected: bool,
+    preserve: &VertexSet,
+) -> Result<PolyMesh> {
+    positive(&[radius])?;
+    // Legacy calls use a point core and taper over the whole radius.
+    soft_move_masked(
+        m,
+        seeds,
+        translation,
+        rotation,
+        scale,
+        pivot,
+        &SpatialFalloffMask {
+            shape: MaskShape::Sphere {
+                center: pivot,
+                radius: 0.,
+            },
+            falloff: radius,
+            curve: falloff,
+            distance: if connected {
+                DistanceMode::Connected
+            } else {
+                DistanceMode::Euclidean
+            },
+            invert: false,
+            strength: 1.,
+            preserve: preserve.clone(),
+        },
+    )
+}
+pub fn soft_move_masked(
+    m: &PolyMesh,
+    seeds: &[u32],
+    translation: DVec3,
+    rotation: DQuat,
+    scale: DVec3,
+    pivot: DVec3,
+    mask: &SpatialFalloffMask,
+) -> Result<PolyMesh> {
+    let MaskShape::Sphere { radius, .. } = mask.shape else {
+        return Err(Invalid("expected spherical soft move mask"));
+    };
+    let preserve = &mask.preserve;
+    let connected = mask.distance == DistanceMode::Connected;
+    if radius < 0.
+        || !radius.is_finite()
+        || mask.falloff < 0.
+        || !mask.falloff.is_finite()
+        || !(0.0..=1.).contains(&mask.strength)
+    {
+        return Err(Invalid("invalid soft move mask"));
+    }
+    if seeds.is_empty()
+        || !rotation.is_normalized()
+        || scale.min_element() <= 0.
+        || !scale.is_finite()
+        || !translation.is_finite()
+        || !pivot.is_finite()
+    {
+        return Err(Invalid("invalid proportional transform"));
+    }
+    let roots = if connected {
+        components(m, preserve)?
+    } else {
+        m.adjacency()?;
+        vec![0; m.vertices.len()]
+    };
+    let mut by_root: HashMap<usize, Vec<DVec3>> = HashMap::new();
+    for &id in seeds {
+        let p = m.vertices.get(id as usize).ok_or(Invalid("invalid seed"))?;
+        if !preserve.contains(&id) {
+            by_root.entry(roots[id as usize]).or_default().push(*p);
+        }
+    }
+    let mut pts = m.vertices.clone();
+    for (i, p) in pts.iter_mut().enumerate() {
+        if preserve.contains(&(i as u32)) {
+            continue;
+        }
+        let Some(src) = by_root.get(&roots[i]) else {
+            continue;
+        };
+        let d = src
+            .iter()
+            .map(|&q| p.distance_squared(q))
+            .fold(f64::INFINITY, f64::min)
+            .sqrt();
+        let w = mask.weight(d - radius);
+        if w == 0. {
+            continue;
+        }
+        *p = pivot
+            + DQuat::IDENTITY.slerp(rotation, w) * (DVec3::ONE.lerp(scale, w) * (*p - pivot))
+            + w * translation;
+    }
+    deformed(m, pts)
+}
+
+pub fn smooth_shading(m: &PolyMesh) -> Result<PolyMesh> {
+    let mut out = m.clone();
+    out.compute_vertex_normals()?;
+    Ok(out)
+}
+pub fn weighted_normals(m: &PolyMesh) -> Result<PolyMesh> {
+    let mut out = m.clone();
+    out.compute_weighted_normals()?;
+    Ok(out)
+}
+pub fn sharp_edges(m: &PolyMesh, angle_deg: f64) -> Result<BTreeSet<Edge>> {
+    if !(0.0..=180.).contains(&angle_deg) {
+        return Err(Invalid("invalid face angle"));
+    }
+    let adj = m.adjacency()?;
+    let normals = m
+        .faces
+        .iter()
+        .map(|f| normal(&m.vertices, &f.vertices))
+        .collect::<Result<Vec<_>>>()?;
+    let mut sharp = BTreeSet::new();
+    for (edge, hs) in adj.incidence {
+        if let [a, b] = hs[..]
+            && normals[adj.half_edges[a].face].dot(normals[adj.half_edges[b].face])
+                <= angle_deg.to_radians().cos() + 1e-12
+        {
+            sharp.insert(edge);
+        }
+    }
+    Ok(sharp)
+}
+pub fn auto_smooth(m: &PolyMesh, angle_deg: f64) -> Result<PolyMesh> {
+    let mut out = m.clone();
+    out.hard_edges.extend(sharp_edges(m, angle_deg)?);
+    out.compute_vertex_normals()?;
+    out.hard_edges.clone_from(&m.hard_edges);
+    Ok(out)
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FairMethod {
+    Laplacian,
+    Taubin,
+}
+pub fn fair_mesh(
+    m: &PolyMesh,
+    method: FairMethod,
+    iterations: usize,
+    strength: f64,
+    mask: Option<&SpatialFalloffMask>,
+    preserve: &VertexSet,
+) -> Result<PolyMesh> {
+    if !(0.0..=1.).contains(&strength) {
+        return Err(Invalid("invalid fair strength"));
+    }
+    let adj = neighbors(m)?;
+    let mut w = weights(m, mask)?;
+    for &i in preserve {
+        *w.get_mut(i as usize)
+            .ok_or(Invalid("invalid protected vertex"))? = 0.;
+    }
+    let mut a = m.vertices.clone();
+    let mut b = a.clone();
+    let steps = [strength, -strength / (1. - 0.1 * strength)];
+    for _ in 0..iterations {
+        for &lambda in &steps[..1 + usize::from(method == FairMethod::Taubin)] {
+            for (i, dst) in b.iter_mut().enumerate() {
+                if w[i] == 0. || adj[i].is_empty() {
+                    continue;
+                }
+                let avg =
+                    adj[i].iter().map(|&j| a[j as usize]).sum::<DVec3>() / adj[i].len() as f64;
+                *dst = a[i] + (avg - a[i]) * (lambda * w[i]);
+            }
+            std::mem::swap(&mut a, &mut b);
+        }
+    }
+    deformed(m, a)
+}
+pub(crate) fn value_noise(p: DVec3, seed: u64) -> f64 {
+    let base = p.floor();
+    let f = p - base;
+    let f = f * f * (3. - 2. * f);
+    let mut sum = 0.;
+    for i in 0..8 {
+        let offset = DVec3::new((i & 1) as f64, ((i >> 1) & 1) as f64, (i >> 2) as f64);
+        let mut h = seed;
+        for k in (base + offset).as_i64vec3().to_array() {
+            h = (h ^ k as u64).wrapping_mul(0x9e3779b97f4a7c15);
+            h ^= h >> 29;
+        }
+        let w = DVec3::ONE - (f - offset).abs();
+        sum += (2. * h as f64 / u64::MAX as f64 - 1.) * w.x * w.y * w.z;
+    }
+    sum
+}
+/// None displaces along the angle-weighted geometric normal.
+pub fn displace_mesh(
+    m: &PolyMesh,
+    amplitude: f64,
+    frequency: f64,
+    seed: u64,
+    mask: Option<&SpatialFalloffMask>,
+    direction: Option<DVec3>,
+) -> Result<PolyMesh> {
+    positive(&[frequency])?;
+    m.adjacency()?;
+    let w = weights(m, mask)?;
+    let dirs = if let Some(d) = direction {
+        vec![unit(d)?; m.vertices.len()]
+    } else {
+        geometric_normals(m)?
+    };
+    let v = m
+        .vertices
+        .par_iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            if w[i] == 0. {
+                p
+            } else {
+                p + dirs[i] * (w[i] * amplitude * value_noise(p * frequency, seed))
+            }
+        })
+        .collect();
+    deformed(m, v)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WeldStats {
+    pub merged_vertices: usize,
+    pub max_displacement: f64,
+    pub removed_faces: usize,
+    pub removed_unused: usize,
+    pub preserved_seams: usize,
+}
+pub(crate) fn representatives(
+    pts: &[DVec3],
+    distance: f64,
+    eligible: impl Fn(u32) -> bool,
+    compatible: impl Fn(u32, u32) -> bool,
+) -> Result<(Vec<u32>, WeldStats)> {
+    if !distance.is_finite() || distance < 0. || pts.iter().any(|p| !p.is_finite()) {
+        return Err(Invalid("invalid weld distance or point"));
+    }
+    let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+    let mut ids = Vec::with_capacity(pts.len());
+    let mut stats = WeldStats::default();
+    let r = i64::from(distance > 0.);
+    for (i, &p) in pts.iter().enumerate() {
+        let i = i as u32;
+        if !eligible(i) {
+            ids.push(i);
+            continue;
+        }
+        let cell = if distance == 0. {
+            p.to_array()
+                .map(|x| if x == 0. { 0 } else { x.to_bits() as i64 })
+        } else {
+            ((p - pts[0]) / distance).floor().as_i64vec3().to_array()
+        };
+        let mut best = (distance * distance, i);
+        for x in -r..=r {
+            for y in -r..=r {
+                for z in -r..=r {
+                    let key = [
+                        cell[0].saturating_add(x),
+                        cell[1].saturating_add(y),
+                        cell[2].saturating_add(z),
+                    ];
+                    if let Some(bucket) = grid.get(&key) {
+                        for &j in bucket {
+                            let d = pts[j as usize].distance_squared(p);
+                            if (d, j) < best && compatible(i, j) {
+                                best = (d, j);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if best.1 == i {
+            grid.entry(cell).or_default().push(i);
+        } else {
+            stats.merged_vertices += 1;
+            stats.max_displacement = stats.max_displacement.max(best.0.sqrt());
+        }
+        ids.push(best.1);
+    }
+    Ok((ids, stats))
+}
+pub fn weld_vertices(
+    m: &PolyMesh,
+    distance: f64,
+    boundary_only: bool,
+    preserve_seams: bool,
+) -> Result<(PolyMesh, WeldStats)> {
+    let adj = m.adjacency()?;
+    let boundary: VertexSet = adj
+        .incidence
+        .iter()
+        .filter(|(_, h)| h.len() == 1)
+        .flat_map(|(&(a, b), _)| [a, b])
+        .collect();
+    let mut protect = VertexSet::new();
+    let mut attributes = vec![None; m.vertices.len()];
+    if preserve_seams {
+        for &(a, b) in m
+            .uv_seams
+            .iter()
+            .chain(&m.hard_edges)
+            .chain(m.edge_creases.keys())
+        {
+            protect.extend([a, b]);
+        }
+        for f in &m.faces {
+            for (k, &i) in f.vertices.iter().enumerate() {
+                let slot = &mut attributes[i as usize];
+                let attr = (&f.material_slot, f.corners.get(k).map(|c| &c.uvs));
+                if slot.is_some_and(|prev| prev != attr) {
+                    protect.insert(i);
+                }
+                *slot = Some(attr);
+            }
+        }
+    }
+    let (mut ids, mut stats) = representatives(
+        &m.vertices,
+        distance,
+        |i| (!boundary_only || boundary.contains(&i)) && !protect.contains(&i),
+        |a, b| !preserve_seams || attributes[a as usize] == attributes[b as usize],
+    )?;
+    stats.preserved_seams = if preserve_seams { m.uv_seams.len() } else { 0 };
+    if stats.merged_vertices == 0 {
+        return Ok((m.clone(), stats));
+    }
+    editable(m)?;
+    let mut out = PolyMesh {
+        anchors: m.anchors.clone(),
+        ..Default::default()
+    };
+    for i in 0..ids.len() {
+        if ids[i] as usize == i {
+            ids[i] = out.vertices.len() as u32;
+            out.vertices.push(m.vertices[i]);
+        } else {
+            ids[i] = ids[ids[i] as usize];
+        }
+    }
+    for f in &m.faces {
+        let mut indices = vec![];
+        for (i, &id) in f.vertices.iter().enumerate() {
+            if indices
+                .last()
+                .is_none_or(|&prev: &usize| ids[f.vertices[prev] as usize] != ids[id as usize])
+            {
+                indices.push(i);
+            }
+        }
+        if indices.len() > 1
+            && ids[f.vertices[*indices.last().unwrap()] as usize] == ids[f.vertices[0] as usize]
+        {
+            indices.pop();
+        }
+        if indices.len() < 3 {
+            stats.removed_faces += 1;
+            continue;
+        }
+        let mut g = subset(f, &indices);
+        for i in &mut g.vertices {
+            *i = ids[*i as usize];
+        }
+        if g.vertices.iter().collect::<BTreeSet<_>>().len() != g.vertices.len() {
+            return Err(error(Code::NonManifold, "pinched weld"));
+        }
+        if normal(&out.vertices, &g.vertices).is_err() {
+            stats.removed_faces += 1;
+            continue;
+        }
+        out.faces.push(g);
+    }
+    let remap = |&(a, b): &Edge| edge_key(ids[a as usize], ids[b as usize]);
+    if m.uv_seams
+        .iter()
+        .chain(&m.hard_edges)
+        .chain(m.edge_creases.keys())
+        .any(|&(a, b)| a as usize >= ids.len() || b as usize >= ids.len())
+    {
+        return Err(Invalid("invalid weld edge attribute"));
+    }
+    out.uv_seams = m
+        .uv_seams
+        .iter()
+        .map(remap)
+        .filter(|(a, b)| a != b)
+        .collect();
+    out.hard_edges = m
+        .hard_edges
+        .iter()
+        .map(remap)
+        .filter(|(a, b)| a != b)
+        .collect();
+    for (edge, &s) in &m.edge_creases {
+        let (a, b) = remap(edge);
+        if a != b {
+            let value = out.edge_creases.entry((a, b)).or_default();
+            *value = value.max(s);
+        }
+    }
+    let stats_after = surface_trimesh(&out)?.check_manifold_stats()?;
+    if stats_after.non_manifold_edges
+        + stats_after.non_manifold_vertices
+        + stats_after.inconsistent_winding
+        > 0
+    {
+        return Err(error(Code::NonManifold, "invalid weld fan"));
+    }
+    Ok((out, stats))
+}

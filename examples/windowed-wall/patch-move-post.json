@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "scene_id": "WindowedWall",
+  "base_revision": 1,
+  "operation_id": "move_post_01",
+  "ops": [{"op": "set_transform", "part": "post", "transform": {"translation": [1.8, 0, 0.78]}}],
+  "validate": {"scope": "affected", "checks": ["support", "door_sweep"], "reject_on": ["fatal"]},
+  "inspect": {
+    "target": ["wall", "door", "post"],
+    "views": ["front", "right", "top", "perspective"],
+    "mode": "error_overlay",
+    "overlay": ["diagnostics", "bounds"],
+    "compare": "base_revision",
+    "lock_camera": true,
+    "size": [1024, 1024]
+  }
+}

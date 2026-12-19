@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "scene_id": "TowerNorth",
+  "workflow_stage": "rough",
+  "nodes": {
+    "drum": {"op": "cylinder", "center": [0, 4.5, 0], "axis": [0, 1, 0], "radius": 2, "height": 9, "segments": 16}
+  },
+  "parts": {"tower": {"geometry": "drum", "detail_tier": "rough"}}
+}

@@ -1,0 +1,14 @@
+[package]
+name = "polykeel-lint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+polykeel-core.workspace = true
+polykeel-mesh.workspace = true
+polykeel-spatial.workspace = true
+glam.workspace = true
+i_overlay.workspace = true
+rayon.workspace = true
+serde.workspace = true

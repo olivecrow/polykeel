@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "scene_id": "OrganicBlend",
+  "units": "m",
+  "workflow_stage": "detailed",
+  "materials": {
+    "sandstone": {
+      "base_color": [0.61, 0.39, 0.22, 1],
+      "roughness": 0.92,
+      "metallic": 0,
+      "preview_projection": "local_box",
+      "preview_tile_size": 0.5
+    }
+  },
+  "nodes": {
+    "left_pier": {
+      "op": "field_primitive",
+      "shape": "capsule",
+      "start": [-0.96, 0.405, 0],
+      "end": [-0.84, 1.58, 0],
+      "radius": 0.385
+    },
+    "right_pier": {
+      "op": "field_primitive",
+      "shape": "capsule",
+      "start": [0.96, 0.405, 0],
+      "end": [0.84, 1.58, 0],
+      "radius": 0.385
+    },
+    "span": {
+      "op": "field_primitive",
+      "shape": "capsule",
+      "start": [-0.83, 1.65, 0],
+      "end": [0.83, 1.65, 0],
+      "radius": 0.447
+    },
+    "crown": {"op": "field_primitive", "shape": "sphere", "center": [0.025, 1.8, 0.03], "radius": 0.52},
+    "opening": {
+      "op": "field_primitive",
+      "shape": "capsule",
+      "start": [0, 0.96, -0.9],
+      "end": [0, 0.96, 0.9],
+      "radius": 0.67
+    },
+    "piers": {"op": "field_boolean", "mode": "union", "inputs": ["left_pier", "right_pier"]},
+    "lintel": {"op": "field_boolean", "mode": "smooth_union", "inputs": ["span", "crown"], "k": 0.18},
+    "arch_field": {"op": "field_boolean", "mode": "smooth_union", "inputs": ["piers", "lintel"], "k": 0.16},
+    "carved": {"op": "field_boolean", "mode": "smooth_difference", "inputs": ["arch_field", "opening"], "k": 0.09},
+    "arch_surface": {
+      "op": "field_surface",
+      "field": "carved",
+      "method": "surface_nets",
+      "voxel_size": 0.025,
+      "bounds": {"min": [-1.6, -0.2, -0.8], "max": [1.6, 2.6, 0.8]},
+      "max_cells": 1000000
+    },
+    "marker_stone": {"op": "sphere", "center": [0, 0.2, 0], "radius": 0.18, "segments": 32, "rings": 16}
+  },
+  "parts": {
+    "arch": {
+      "geometry": "arch_surface",
+      "material": "sandstone",
+      "tags": ["stone_arch"],
+      "modifiers": [
+        {
+          "id": "fair_crown",
+          "enabled": true,
+          "kind": "fair",
+          "method": "taubin",
+          "iterations": 3,
+          "strength": 0.32,
+          "mask": {
+            "space": "local",
+            "shape": "sphere",
+            "center": [0.025, 2.1, 0.03],
+            "radius": 0.34,
+            "falloff": 0.18,
+            "curve": "smoothstep",
+            "invert": false
+          },
+          "preserve": ["boundary"]
+        },
+        {"id": "arch_normals", "enabled": true, "kind": "smooth_shading", "angle_deg": 65}
+      ]
+    },
+    "marker": {"geometry": "marker_stone", "material": "sandstone", "transform": {"translation": [1.68, 0, 0.33]}}
+  },
+  "checks": {"topology": {"kind": "topology", "parts": ["arch", "marker"]}}
+}

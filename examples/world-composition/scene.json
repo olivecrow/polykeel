@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "scene_id": "WorldComposition",
+  "units": "m",
+  "workflow_stage": "overview",
+  "resources": {
+    "tower_source": {"kind": "scene", "uri": "buildings/tower-north/scene.json"},
+    "gate_source": {"kind": "scene", "uri": "buildings/gatehouse/scene.json"},
+    "keep_source": {"kind": "scene", "uri": "buildings/keep/scene.json"}
+  },
+  "references": {
+    "tower_north": {
+      "resource": "tower_source",
+      "detail_tier": "rough",
+      "variant": "default",
+      "transform": {"translation": [-6, 0, -5]},
+      "tags": ["tower"]
+    },
+    "gatehouse": {
+      "resource": "gate_source",
+      "detail_tier": "detailed",
+      "variant": "default",
+      "transform": {"translation": [0, 0, -5]},
+      "tags": ["entrance"]
+    },
+    "keep_guide": {
+      "resource": "keep_source",
+      "detail_tier": "graybox",
+      "variant": "default",
+      "transform": {"translation": [6, 0, -5]},
+      "tags": ["keep"]
+    }
+  },
+  "layers": {
+    "structure": {"enabled": true, "parts": ["plaza"], "references": ["tower_north", "gatehouse", "keep_guide"]},
+    "detail": {"enabled": true, "requires": ["structure"], "detail_tier": "detailed", "parts": ["curbs"]},
+    "dressing": {"enabled": true, "requires": ["structure", "detail"], "parts": ["bollard", "crossing_mark"]}
+  },
+  "active_layers": ["structure", "detail", "dressing"],
+  "materials": {
+    "paving": {"base_color": [0.38, 0.35, 0.31, 1], "roughness": 0.9, "preview_projection": "world_box"},
+    "limestone": {"base_color": [0.7, 0.65, 0.49, 1], "roughness": 0.85},
+    "bronze": {"base_color": [0.45, 0.27, 0.12, 1], "metallic": 0.8, "roughness": 0.45},
+    "ochre": {"base_color": [0.93, 0.59, 0.13, 1], "roughness": 0.8}
+  },
+  "nodes": {
+    "plaza_slab": {"op": "box", "min": [-12, -0.3, -10], "size": [24, 0.3, 20]},
+    "curb": {"op": "box", "min": [-1.8, 0, -3], "size": [0.2, 0.12, 10]},
+    "curb_pair": {"op": "linear_array", "input": "curb", "count": 2, "step": [3.4, 0, 0]},
+    "bollard_body": {"op": "cylinder", "center": [0, 0.45, 0], "axis": [0, 1, 0], "radius": 0.12, "height": 0.9, "segments": 24},
+    "stripe_patch": {
+      "op": "project_decal",
+      "target_parts": ["plaza"],
+      "volume": {
+        "center": [0, 0, 1.8],
+        "size": [2.8, 0.32, 0.08],
+        "rotation_xyzw": [-0.7071067811865476, 0, 0, 0.7071067811865476]
+      },
+      "normal_offset": 0.002,
+      "depth_bias": 0
+    }
+  },
+  "parts": {
+    "plaza": {"geometry": "plaza_slab", "material": "paving", "tags": ["walkable"], "detail_tier": "rough"},
+    "curbs": {"geometry": "curb_pair", "material": "limestone", "detail_tier": "detailed"},
+    "bollard": {
+      "geometry": "bollard_body",
+      "material": "bronze",
+      "transform": {"translation": [2.6, 2, 1.8]},
+      "tags": ["prop"]
+    },
+    "crossing_mark": {"geometry": "stripe_patch", "material": "ochre", "tags": ["decal"]}
+  },
+  "relations": {
+    "seat_bollard": {
+      "kind": "snap_to_surface",
+      "part": "bollard",
+      "target": {
+        "domain": "face",
+        "scope": {"parts": ["plaza"]},
+        "where": {"geometric": {"kind": "top"}},
+        "guard": {"expected_count": 1, "min_mapping": "exact", "allow_split": false, "allow_merged": false}
+      },
+      "direction": [0, -1, 0],
+      "max_distance": 3
+    }
+  },
+  "cameras": {
+    "overview": {
+      "projection": "perspective",
+      "position": [10, 14, 19],
+      "target": [0, 3, -3],
+      "up": [0, 1, 0],
+      "fov_deg": 55
+    }
+  }
+}
