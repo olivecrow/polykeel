@@ -121,6 +121,12 @@ pub fn apply(
     };
     let mut out = Report::new(json!({"revision":v["new_revision"],"applied":applied}));
     out.passed = Some(accepted);
+    if v["extensions"].get("edits").is_some() {
+        summarize(&v["extensions"], "edits", "edits_total", &mut out.result);
+    }
+    if let Some(counts) = v["extensions"].get("projection") {
+        out.result["projection"] = counts.clone();
+    }
     out.diagnostics = findings(&v);
     summarize(&v, "changed_parts", "changed_total", &mut out.result);
     if job.preview {

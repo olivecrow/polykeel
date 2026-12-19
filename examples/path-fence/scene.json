@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "scene_id": "Fence",
+  "units": "m",
+  "nodes": {
+    "post.geometry": {
+      "op": "box",
+      "min": [
+        -0.06,
+        0.0,
+        -0.04
+      ],
+      "size": [
+        0.12,
+        1.2,
+        0.08
+      ]
+    }
+  },
+  "parts": {
+    "post": {
+      "geometry": "post.geometry",
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.7071067811865476,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    }
+  },
+  "instances": {
+    "post.i.1": {
+      "part": "post",
+      "transform": {
+        "translation": [
+          1.0,
+          0.0,
+          0.5
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    },
+    "post.i.2": {
+      "part": "post",
+      "transform": {
+        "translation": [
+          1.0,
+          0.0,
+          2.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    },
+    "post.i.3": {
+      "part": "post",
+      "transform": {
+        "translation": [
+          1.0,
+          0.0,
+          3.5
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    }
+  }
+}

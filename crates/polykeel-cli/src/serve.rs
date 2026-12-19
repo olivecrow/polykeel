@@ -10,9 +10,20 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-pub const METHODS: [&str; 11] = [
-    "describe", "load", "build", "query", "patch", "check", "inspect", "compile", "status",
-    "cancel", "close",
+pub const METHODS: [&str; 13] = [
+    "describe",
+    "load",
+    "build",
+    "query",
+    "patch",
+    "check",
+    "inspect",
+    "compile",
+    "status",
+    "cancel",
+    "close",
+    "sample_path",
+    "scatter_surface",
 ];
 
 #[derive(Deserialize)]
@@ -101,8 +112,10 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
     if !p.is_object() {
         return Err(Error::params("expected an object"));
     }
-    if matches!(method, "build" | "check" | "inspect" | "compile")
-        && take::<Revision>(&mut p, "revision")?.is_some_and(|v| v != session.revision())
+    if matches!(
+        method,
+        "build" | "check" | "inspect" | "compile" | "scatter_surface"
+    ) && take::<Revision>(&mut p, "revision")?.is_some_and(|v| v != session.revision())
     {
         return Err(conflict("stale scene revision"));
     }
@@ -154,6 +167,16 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             result
         }
         "query" => json!(session.query(serde_json::from_value(p)?)?),
+        "scatter_surface" => json!(
+            session
+                .scatter_surface(serde_json::from_value(p)?)
+                .map_err(invalid_params)?
+        ),
+        "sample_path" => json!(
+            session
+                .sample_path(serde_json::from_value(p)?)
+                .map_err(invalid_params)?
+        ),
         "check" => json!(session.check(serde_json::from_value(p)?)?),
         "patch" => patch(session, p, dir)?,
         "inspect" => {

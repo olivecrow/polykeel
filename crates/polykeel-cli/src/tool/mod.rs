@@ -1,4 +1,5 @@
 //! Compact views of the same engine operations used by the native CLI and session.
+mod audit;
 mod patch;
 mod schema;
 
@@ -34,6 +35,8 @@ fn native(err: crate::Error) -> Failure {
             | "OPERATION_ID_CONFLICT"
             | "CAGE_TOPOLOGY_MISMATCH"
             | "UV_REBIND_REQUIRED"
+            | "SELECTOR_GUARD_FAILED"
+            | "UV_MAPPING_AMBIGUOUS"
             | "ATTACHMENT_UNRESOLVED",
         ) => Failure::invalid(kind, err.message),
         (-32602, _) => Failure::invalid("INVALID_REQUEST", err.message),
@@ -52,6 +55,9 @@ pub fn execute(job: &Job, stage: Option<&Path>) -> Result<Report> {
     result
 }
 fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Report> {
+    if let Some(path) = job.input("glb") {
+        return audit::check_file(session, job, path, stage);
+    }
     let scene = job.input("scene").unwrap();
     let digest = if job.op == "patch" {
         Some(patch::guard(job, scene)?)
@@ -65,12 +71,17 @@ fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Rep
     match job.op.as_str() {
         "build" => {
             let v = serve::execute(session, "build", json!({}), Path::new(".")).map_err(native)?;
-            Ok(Report::new(
-                json!({"revision":v["revision"],"parts":session.world().map_err(engine)?.parts.len(),
-                "vertices":v["total_vertices"],"triangles":v["total_triangles"]}),
-            ))
+            let mut result = json!({"revision":v["revision"],"parts":session.world().map_err(engine)?.parts.len(),
+                "vertices":v["total_vertices"],"triangles":v["total_triangles"]});
+            if v.get("edits").is_some() {
+                summarize(&v, "edits", "edits_total", &mut result);
+            }
+            if let Some(counts) = v.get("projection") {
+                result["projection"] = counts.clone();
+            }
+            Ok(Report::new(result))
         }
-        "check" => check(session, &job.params),
+        "check" => check_scene(session, &job.params).map(|(report, _)| report),
         "patch" => patch::apply(session, job, stage, digest.unwrap()),
         "inspect" => inspect(session, job, stage.unwrap()),
         "compile" => compile(session, job, stage.unwrap()),
@@ -96,7 +107,12 @@ fn findings(v: &Value) -> Vec<Value> {
             Some("warning") => "warning",
             _ => "info",
         };
-        let key = (severity, d["code"].to_string(), d["parts"].to_string());
+        let key = (
+            severity,
+            d["code"].to_string(),
+            d["parts"].to_string(),
+            d["check_id"].to_string(),
+        );
         let (item, count) = groups.entry(key).or_insert_with(|| {
             let mut diag = json!({"code":d["code"],"severity":severity});
             if let Some(check) = d["check_id"].as_str() {
@@ -112,7 +128,7 @@ fn findings(v: &Value) -> Vec<Value> {
     }
     groups.into_values().map(|(d, _)| d).collect()
 }
-fn check(session: &mut Session, p: &Value) -> Result<Report> {
+fn check_scene(session: &mut Session, p: &Value) -> Result<(Report, Value)> {
     let declared = &session.document().map_err(engine)?.checks;
     let ids = list(&p["checks"]);
     if ids
@@ -155,7 +171,7 @@ fn check(session: &mut Session, p: &Value) -> Result<Report> {
                 .any(|d| list(&p["reject_on"]).contains(&d["severity"])),
     );
     report.diagnostics = findings(&v);
-    Ok(report)
+    Ok((report, v))
 }
 fn relative(stage: &Path, v: &Value) -> Result<String> {
     let path = Path::new(v.as_str().unwrap_or_default());

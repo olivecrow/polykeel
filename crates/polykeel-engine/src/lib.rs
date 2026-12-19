@@ -1,5 +1,6 @@
 //! In-process scene transactions, incremental evaluation and windowless output.
 #![forbid(unsafe_code)]
+pub mod audit;
 mod cache;
 mod check;
 mod checkpoint;
@@ -11,18 +12,24 @@ mod nodes;
 mod patch;
 mod placement;
 mod review;
+mod scatter;
 mod selector;
 mod session;
+mod transfer;
 
-pub use cache::{EvalSummary, EvaluatedPart, WorldAssembly};
+pub use cache::{
+    EditEffect, EditReport, EvalSummary, EvaluatedPart, ProjectionCounts, WorldAssembly,
+};
 pub use check::CheckReport;
 pub use compile::{BakeRequest, CompileRequest, CompileResult};
 pub use inspect::InspectResult;
+pub use placement::{PathOrientation, SamplePathRequest};
 pub use polykeel_core::{PolykeelError, ReviewRevision, Revision};
 pub use polykeel_ir::{
     CompactPatchRequest, InspectRequest, PatchRequest, PatchResult, ReviewPatchRequest,
     ReviewPatchResult, SceneDocument, ValidateRequest,
 };
+pub use scatter::{ScatterRequest, ScatterResult, SurfacePlacement};
 pub use selector::{EdgeSelectionStats, Selection};
 pub use session::*;
 

@@ -167,7 +167,7 @@ pub fn snapshot(m: &k::Generated, e: &SnapshotElement) -> Result<(Domain, Vec<u3
 }
 fn guard_failure(reason: impl std::fmt::Display) -> PolykeelError {
     error(
-        DiagnosticCode::ProvenanceIncomplete,
+        DiagnosticCode::SelectorGuardFailed,
         format!("SelectorGuardFailed: {reason}"),
     )
 }
@@ -647,6 +647,16 @@ impl<'a> Context<'a> {
                 }
             }
         }
+        if let Some(grow) = &ast.grow {
+            ids = grow_faces(m, &scope.normals, &ids, grow)?;
+            if let Some(g) = &ast.guard {
+                for &i in &ids {
+                    if let Some(r) = m.provenance.get(m.faces[i as usize].provenance) {
+                        guard_mapping(g, r)?;
+                    }
+                }
+            }
+        }
         let n = ids.len();
         // Guards count semantic groups. Consumers need every polygon in them.
         if ast.domain == Domain::FaceGroup {
@@ -665,6 +675,84 @@ impl<'a> Context<'a> {
         Ok((ids, n, stats))
     }
 }
+/// Multi-source breadth-first traversal. Coincident vertices, corners and
+/// non-manifold junctions do not create a path between faces.
+fn grow_faces(
+    m: &PolyMesh,
+    normals: &[DVec3],
+    seeds: &[u32],
+    grow: &FaceGrowth,
+) -> Result<Vec<u32>> {
+    use std::collections::VecDeque;
+    if seeds.is_empty() || grow.steps == Some(0) {
+        return Ok(seeds.to_vec());
+    }
+    let adj = m.adjacency()?;
+    let mut neighbors = vec![Vec::new(); m.faces.len()];
+    let cosine = grow.max_angle_deg.map(|deg| deg.to_radians().cos());
+    for (edge, incident) in adj.incidence {
+        let [a, b] = incident[..] else { continue };
+        let (a, b) = (adj.half_edges[a].face, adj.half_edges[b].face);
+        if (grow.stop_at_hard_edge && m.hard_edges.contains(&edge))
+            || (grow.stop_at_uv_seam && m.uv_seams.contains(&edge))
+            || (grow.stop_at_material && m.faces[a].material_slot != m.faces[b].material_slot)
+            || cosine.is_some_and(|limit| {
+                normals[a]
+                    .normalize_or_zero()
+                    .dot(normals[b].normalize_or_zero())
+                    < limit - 1e-10
+            })
+        {
+            continue;
+        }
+        neighbors[a].push(b);
+        neighbors[b].push(a);
+    }
+    let mut visited = vec![false; m.faces.len()];
+    let mut queue = VecDeque::new();
+    for &i in seeds {
+        visited[i as usize] = true;
+        queue.push_back((i as usize, 0));
+    }
+    while let Some((i, depth)) = queue.pop_front() {
+        if grow.steps == Some(depth) {
+            break;
+        }
+        for &j in &neighbors[i] {
+            if !visited[j] {
+                visited[j] = true;
+                queue.push_back((j, depth + 1));
+            }
+        }
+    }
+    Ok(visited
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, hit)| hit.then_some(i as u32))
+        .collect())
+}
+
+/// A single placed mesh, with world predicates and a per-placement count guard.
+pub fn selected_faces(
+    world: &WorldAssembly,
+    part: &EvaluatedPart,
+    ast: &SelectorAst,
+) -> Result<Vec<u32>> {
+    if ast.domain != Domain::Face {
+        return Err(invalid("scatter_surface requires a face selector"));
+    }
+    let q = world.placed(part);
+    let (ids, count, _) = Context {
+        part: &q.key.part_id,
+        node: &part.node,
+        tags: &q.tags,
+        m: &part.evaluated,
+    }
+    .run(ast, q.matrix(), Some((world, q)))?;
+    guard_count(ast, count)?;
+    Ok(ids)
+}
+
 pub fn select(world: &WorldAssembly, ast: &SelectorAst) -> Result<Vec<Selection>> {
     let mut result = vec![];
     let mut n = 0;

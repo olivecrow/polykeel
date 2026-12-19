@@ -1408,3 +1408,99 @@ fn oblique_bore_shares_wall_trims_across_coplanar_triangles() {
         assert!(p.mesh.signed_volume().unwrap() < p.control_surface.signed_volume().unwrap());
     }
 }
+
+#[test]
+fn world_tile_phase_and_glb_audit_distinguish_placements_from_bytes() {
+    let scene = json!({
+        "nodes":{"post":{"op":"box","min":[0,0,0],"size":[1,1,1]}},
+        "parts":{"post":{"geometry":"post","modifiers":[{
+            "kind":"uv_project","id":"tile","enabled":true,"method":"box","space":"world",
+            "output":"authored","channel":"uv0","tile_size":1,"check_instance_phase":true
+        }]}},
+        "instances":{
+            "second":{"part":"post","transform":{"translation":[2,0,0]}},
+            "third":{"part":"post","transform":{"translation":[4,0,0]}},
+            "last":{"part":"post","transform":{"translation":[6,0,0]}}
+        }
+    });
+    let mut s = model(scene);
+    let directory = Temp::new("stored");
+    let path = s
+        .compile(CompileRequest {
+            output_dir: directory.0.clone(),
+            ..Default::default()
+        })
+        .unwrap()
+        .geometry_path;
+    let original = fs::read(&path).unwrap();
+    let options =
+        serde_json::from_value(json!({"require_uv":["uv0"],"budgets":{"placed_triangles":47}}))
+            .unwrap();
+    let audit = audit::check_glb(&path, &options, Some(s.world().unwrap())).unwrap();
+    let c = audit.cost;
+    assert_eq!((c.placements, c.unique_meshes, c.stored_meshes), (4, 1, 1));
+    assert_eq!(
+        (c.unique_triangles, c.placed_triangles, c.stored_triangles),
+        (12, 48, 12)
+    );
+    assert_eq!(
+        (
+            c.scene_vertices,
+            c.stored_vertices,
+            c.placed_vertices,
+            c.geometry_bytes
+        ),
+        (Some(32), 24, 96, 912)
+    );
+    assert_eq!(audit.findings.len(), 1);
+    assert_eq!(audit.findings[0].code, "BUDGET_EXCEEDED");
+    assert_eq!(audit.findings[0].parts.len(), 4);
+    assert!(
+        audit::check_glb(&path, &Default::default(), None)
+            .unwrap()
+            .findings
+            .is_empty()
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let mut doc = s.document().unwrap().clone();
+    doc.instances
+        .get_mut(&"last".parse().unwrap())
+        .unwrap()
+        .transform
+        .translation
+        .x += 0.25;
+    let mut invalid = Session::new();
+    invalid.load_inline(doc, None, false, None).unwrap();
+    let problem = invalid.build().unwrap_err().to_string();
+    assert!(
+        problem.contains("last") && problem.contains("uv0"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn scatter_handles_antiparallel_normals_and_reports_a_finite_shortfall() {
+    use polykeel_core::DVec3;
+    let mut scene = model(json!({
+        "nodes":{"ceiling":{"op":"poly_build","vertices":[[0,0,0],[1,0,0],[1,0,1],[0,0,1]],"faces":[[0,1,2,3]]}},
+        "parts":{"ceiling":{"geometry":"ceiling","transform":{"scale":[2,1,3]}}}
+    }));
+    let request = || {
+        serde_json::from_value(json!({"part":"ceiling","density":2,
+        "min_distance":10,"max_attempts":27,"seed":8675,"rotation_deg":[10,45]}))
+        .unwrap()
+    };
+    let rev = scene.revision();
+    let a = scene.scatter_surface(request()).unwrap();
+    assert_eq!(a, scene.scatter_surface(request()).unwrap());
+    assert_eq!(
+        (a.area_m2, a.requested, a.attempts, a.shortfall),
+        (6., 12, 27, 11)
+    );
+    assert_eq!(a.placements.len(), 1);
+    let p = &a.placements[0];
+    assert!(p.rotation_xyzw.is_normalized());
+    assert!((p.rotation_xyzw * DVec3::Y).abs_diff_eq(-DVec3::Y, 1e-9));
+    assert_eq!(rev, scene.revision());
+}

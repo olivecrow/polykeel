@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "scene_id": "Bisect",
+  "units": "m",
+  "nodes": {
+    "block.geometry": {
+      "op": "box",
+      "min": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        1,
+        1,
+        1
+      ]
+    }
+  },
+  "parts": {
+    "block": {
+      "geometry": "block.geometry",
+      "modifiers": [
+        {
+          "kind": "uv_project",
+          "id": "uv_project.1",
+          "enabled": true,
+          "channel": "uv0",
+          "method": "box",
+          "tile_size": 1,
+          "output": "authored"
+        },
+        {
+          "kind": "bisect",
+          "id": "bisect.1",
+          "enabled": true,
+          "point": [
+            0.5,
+            0,
+            0
+          ],
+          "normal": [
+            1,
+            0,
+            0
+          ],
+          "space": "local",
+          "keep": "positive",
+          "cap": true,
+          "coplanar": "keep",
+          "cap_material": "cut",
+          "tag": "sawn"
+        }
+      ]
+    }
+  },
+  "materials": {
+    "cut": {
+      "base_color": [
+        0.8,
+        0.6,
+        0.25,
+        1
+      ],
+      "metallic": 0.0,
+      "roughness": 0.5
+    }
+  }
+}

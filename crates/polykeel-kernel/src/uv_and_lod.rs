@@ -14,6 +14,54 @@ pub enum UvMethod {
     Spherical,
     WorldTiled,
 }
+fn planar_basis(axis: DVec3) -> [DVec3; 2] {
+    let u = unit(DVec3::X - axis * axis.x).unwrap_or(DVec3::Z);
+    [u, axis.cross(u)]
+}
+
+fn box_basis(dominant: usize, sign: f64) -> [DVec3; 2] {
+    let axes = [DVec3::X, DVec3::Y, DVec3::Z];
+    [sign * axes[(dominant + 1) % 3], axes[(dominant + 2) % 3]]
+}
+
+/// Linear part of a world tiling, in tiles per metre. A translation is safe for
+/// repeat sampling only if its image is integral on every used face orientation.
+pub fn tile_gradients(
+    mesh: &PolyMesh,
+    transform: DMat4,
+    planar_axis: Option<DVec3>,
+    tile_size: DVec2,
+    rotate_deg: f64,
+) -> Result<Vec<[DVec3; 2]>> {
+    positive(&tile_size.to_array())?;
+    let mut bases = Vec::new();
+    if let Some(axis) = planar_axis {
+        bases.push(planar_basis(unit(axis)?));
+    } else {
+        let mut seen = [[false; 2]; 3];
+        let normal_matrix = transform.inverse().transpose();
+        let sign = transform.determinant().signum();
+        for face in &mesh.faces {
+            let n = unit(normal_matrix.transform_vector3(normal(&mesh.vertices, &face.vertices)?))?
+                * sign;
+            let i = n.abs().max_position();
+            let used = &mut seen[i][usize::from(n[i] > 0.)];
+            if !*used {
+                bases.push(box_basis(i, n[i].signum()));
+                *used = true;
+            }
+        }
+    }
+    let (s, c) = rotate_deg.to_radians().sin_cos();
+    Ok(bases
+        .into_iter()
+        .map(|[u, v]| {
+            let (u, v) = (u / tile_size.x, v / tile_size.y);
+            [c * u - s * v, s * u + c * v]
+        })
+        .collect())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn uv_project(
     mesh: &PolyMesh,
@@ -42,8 +90,7 @@ pub fn uv_project(
         return Err(Invalid("invalid projection"));
     }
     let axis = unit(axis)?;
-    let u = unit(DVec3::X - axis * axis.x).unwrap_or(DVec3::Z);
-    let v = axis.cross(u);
+    let [u, v] = planar_basis(axis);
     let rotation = DVec2::from_angle(rotate_deg.to_radians());
     let mut out = mesh.clone();
     for f in &mut out.faces {
@@ -78,10 +125,10 @@ pub fn uv_project(
             let h = p.dot(axis);
             let uv = match method {
                 UvMethod::Planar => DVec2::new(x, y),
-                UvMethod::Box | UvMethod::WorldTiled => DVec2::new(
-                    n[dominant].signum() * p[(dominant + 1) % 3],
-                    p[(dominant + 2) % 3],
-                ),
+                UvMethod::Box | UvMethod::WorldTiled => {
+                    let [a, b] = box_basis(dominant, n[dominant].signum());
+                    DVec2::new(p.dot(a), p.dot(b))
+                }
                 UvMethod::Cylindrical => DVec2::new(y.atan2(x) / TAU + 0.5, h),
                 UvMethod::Spherical => {
                     DVec2::new(y.atan2(x) / TAU + 0.5, h.atan2(x.hypot(y)) / PI + 0.5)

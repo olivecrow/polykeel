@@ -34,8 +34,22 @@
           "additionalProperties": false
         },
         "where": {"$ref": "#/$defs/Where"},
+        "grow": {"$ref": "#/$defs/FaceGrowth"},
         "guard": {"$ref": "#/$defs/Guard"},
         "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "if": {"required": ["grow"]},
+      "then": {"properties": {"domain": {"const": "face"}}},
+      "additionalProperties": false
+    },
+    "FaceGrowth": {
+      "type": "object",
+      "properties": {
+        "steps": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Omit to flood the connected region."},
+        "max_angle_deg": {"type": "number", "minimum": 0, "maximum": 180},
+        "stop_at_material": {"type": "boolean", "default": false},
+        "stop_at_hard_edge": {"type": "boolean", "default": false},
+        "stop_at_uv_seam": {"type": "boolean", "default": false}
       },
       "additionalProperties": false
     },

@@ -14,6 +14,29 @@ The [quick start](../README.md#build-the-lamp) uses a procedural scene included 
 
 Counts are useful for spotting a different input or build. A matching count alone says little about appearance, normals, UVs or editing quality.
 
+## Static world fixtures
+
+Run from the source root. The SDK tests use the local CLI and read the exported GLB streams and instance transforms.
+
+```sh
+cargo test --workspace
+cargo build --release --locked -p polykeel-cli
+python -m unittest discover -s sdk/python/tests
+```
+
+These results apply to the linked recipes in a local Windows x86-64 build. Changing the segmentation, selected faces or UV channels can change the counts.
+
+| Fixture | Observed result |
+| --- | --- |
+| [Uneven fence](../examples/path-fence/README.md) | A 1 m segment followed by 4 m gave posts at 0, 1.5, 3 and 4.5 m. Count 3 gave 0, 2.5 and 5 m. |
+| [Ribbon and half cube](../examples/mesh-edits/README.md) | Four projected vertices, one kept miss and one untouched vertex. The capped half cube had volume 0.5 m³. |
+| [Tiled wall](../examples/tiled-wall/README.md) | 3 and 6 repeats at 512 px/m. Seam error 0 tiles. Moving +0.25 m in X added 0.25 U in world space and zero in local space. |
+| [Four bollards](../examples/file-check/README.md) | 12 unique, 48 placed and 12 stored triangles. 24 stored split vertices. A 47 placed triangle limit failed with exit 3. |
+| [Bracket, column and fin](../examples/world-details/README.md#shape-an-existing-section) | 90° bend of radius 1 m, top width 0.1 m and 90° twist. |
+| [Ramp studs](../examples/world-details/README.md#scatter-studs) | Seed 42 placed 18 in 30 attempts. Minimum separation 0.319 m across the set and 0.614 m between faces. |
+| [Pilaster and trim](../examples/world-details/README.md#cut-the-pilaster) | One closed cut added four vertices. Cleanup reduced the trim from seven positions to four. Repeating cleanup changed nothing. |
+| [Corner patch](../examples/world-details/README.md#transfer-a-corner-patch) | Eight corners, two materials. The farthest match was 4.243 mm away. A 4 mm limit rejected the edit. |
+
 ## Abbey Gate · archived production comparison
 
 On 15 December 2026, an agent-led run for each of three workflows aimed to model the same historic gate in Colchester. The [summary table](../README.md#a-modeling-case-study) counts triangles as placed, including repetitions. The time covers the production session, including planning, coding, tool execution, inspection and revisions. The number of trials was one per workflow. Geometry scope and process differed.

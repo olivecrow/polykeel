@@ -151,14 +151,32 @@ impl PolyMesh {
     }
 
     pub fn compute_vertex_normals(&mut self) -> Result<()> {
-        self.smooth_normals(false)
+        self.smooth_normals(false, None)
     }
 
     pub fn compute_weighted_normals(&mut self) -> Result<()> {
-        self.smooth_normals(true)
+        self.smooth_normals(true, None)
     }
 
-    fn smooth_normals(&mut self, weighted: bool) -> Result<()> {
+    /// Same topology, new positions. Recompute only affected fans with
+    /// explicit normals. Keep flat corners implicit and respect split normals
+    /// even when an earlier smoothing pass left no permanent hard edge.
+    pub fn refresh_moved_normals(&mut self, previous: &[DVec3]) -> Result<()> {
+        if previous.len() != self.vertices.len() {
+            return Err(InvalidGeometry("previous vertex count mismatch"));
+        }
+        if self
+            .faces
+            .iter()
+            .flat_map(|f| &f.corners)
+            .any(|c| c.normal.is_some())
+        {
+            self.smooth_normals(false, Some(previous))?;
+        }
+        Ok(())
+    }
+
+    fn smooth_normals(&mut self, weighted: bool, previous: Option<&[DVec3]>) -> Result<()> {
         let adjacency = self.adjacency()?;
         let edges = &adjacency.half_edges;
         let areas = self
@@ -167,6 +185,23 @@ impl PolyMesh {
             .enumerate()
             .map(|(i, f)| f.area_vector(&self.vertices).map_err(at_face(i)))
             .collect::<Result<Vec<_>>>()?;
+        let changed = previous.map(|old| {
+            self.faces
+                .iter()
+                .map(|f| {
+                    f.vertices.iter().any(|&v| {
+                        let i = v as usize;
+                        self.vertices[i] != old[i]
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let authored = |e: &HalfEdge| {
+            self.faces[e.face]
+                .corners
+                .get(e.corner)
+                .and_then(|c| c.normal)
+        };
         let mut neighbors = vec![[None; 2]; edges.len()];
         let mut contributions = Vec::with_capacity(edges.len());
         for (i, e) in edges.iter().enumerate() {
@@ -175,8 +210,10 @@ impl PolyMesh {
                 && !self.hard_edges.contains(&edge_key(e.vertex, next))
             {
                 let other = edges[twin].next;
-                neighbors[i][0] = Some(other);
-                neighbors[other][1] = Some(i);
+                if previous.is_none() || authored(e) == authored(&edges[other]) {
+                    neighbors[i][0] = Some(other);
+                    neighbors[other][1] = Some(i);
+                }
             }
             let v = &self.faces[e.face].vertices;
             let prev = v[(e.corner + v.len() - 1) % v.len()];
@@ -195,9 +232,11 @@ impl PolyMesh {
                 area.normalize() * angle
             });
         }
-        for face in &mut self.faces {
-            face.corners
-                .resize_with(face.vertices.len(), CornerAttr::default);
+        if previous.is_none() {
+            for face in &mut self.faces {
+                face.corners
+                    .resize_with(face.vertices.len(), CornerAttr::default);
+            }
         }
         let mut visited = vec![false; edges.len()];
         let mut fan = vec![];
@@ -220,6 +259,17 @@ impl PolyMesh {
                     }
                 }
                 pos += 1;
+            }
+            if let Some(changed) = &changed {
+                let e = &edges[start];
+                if self.faces[e.face]
+                    .corners
+                    .get(e.corner)
+                    .is_none_or(|c| c.normal.is_none())
+                    || !fan.iter().any(|&i| changed[edges[i].face])
+                {
+                    continue;
+                }
             }
             let normal = sum.try_normalize();
             for &i in &fan {

@@ -66,8 +66,22 @@
           "additionalProperties": false
         },
         "where": {"$ref": "#/$defs/Where"},
+        "grow": {"$ref": "#/$defs/FaceGrowth"},
         "guard": {"$ref": "#/$defs/Guard"},
         "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "if": {"required": ["grow"]},
+      "then": {"properties": {"domain": {"const": "face"}}},
+      "additionalProperties": false
+    },
+    "FaceGrowth": {
+      "type": "object",
+      "properties": {
+        "steps": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Omit to flood the connected region."},
+        "max_angle_deg": {"type": "number", "minimum": 0, "maximum": 180},
+        "stop_at_material": {"type": "boolean", "default": false},
+        "stop_at_hard_edge": {"type": "boolean", "default": false},
+        "stop_at_uv_seam": {"type": "boolean", "default": false}
       },
       "additionalProperties": false
     },
@@ -1580,7 +1594,25 @@
                 "rotate_deg",
                 "output",
                 "flip_u",
-                "flip_v"
+                "flip_v",
+                "path",
+                "source",
+                "tolerance",
+                "target_parts",
+                "max_distance",
+                "normal_offset",
+                "keep_on_miss",
+                "first",
+                "second",
+                "reverse",
+                "material",
+                "tag",
+                "point",
+                "normal",
+                "keep",
+                "cap",
+                "cap_material",
+                "coplanar"
               ]
             },
             "value": {
@@ -1764,7 +1796,25 @@
                   "properties": {"path": {"const": "output"}, "value": {"type": "string", "enum": ["authored", "preview"]}}
                 },
                 {"properties": {"path": {"const": "flip_u"}, "value": {"type": "boolean"}}},
-                {"properties": {"path": {"const": "flip_v"}, "value": {"type": "boolean"}}}
+                {"properties": {"path": {"const": "flip_v"}, "value": {"type": "boolean"}}},
+                {"properties": {"path": {"const": "path"}, "value": {"$ref": "#/$defs/ModifierParams/properties/path"}}},
+                {"properties": {"path": {"const": "source"}, "value": {"$ref": "#/$defs/ModifierParams/properties/source"}}},
+                {"properties": {"path": {"const": "tolerance"}, "value": {"$ref": "#/$defs/ModifierParams/properties/tolerance"}}},
+                {"properties": {"path": {"const": "target_parts"}, "value": {"$ref": "#/$defs/ModifierParams/properties/target_parts"}}},
+                {"properties": {"path": {"const": "max_distance"}, "value": {"$ref": "#/$defs/ModifierParams/properties/max_distance"}}},
+                {"properties": {"path": {"const": "normal_offset"}, "value": {"$ref": "#/$defs/ModifierParams/properties/normal_offset"}}},
+                {"properties": {"path": {"const": "keep_on_miss"}, "value": {"$ref": "#/$defs/ModifierParams/properties/keep_on_miss"}}},
+                {"properties": {"path": {"const": "first"}, "value": {"$ref": "#/$defs/ModifierParams/properties/first"}}},
+                {"properties": {"path": {"const": "second"}, "value": {"$ref": "#/$defs/ModifierParams/properties/second"}}},
+                {"properties": {"path": {"const": "reverse"}, "value": {"$ref": "#/$defs/ModifierParams/properties/reverse"}}},
+                {"properties": {"path": {"const": "material"}, "value": {"$ref": "#/$defs/ModifierParams/properties/material"}}},
+                {"properties": {"path": {"const": "tag"}, "value": {"$ref": "#/$defs/ModifierParams/properties/tag"}}},
+                {"properties": {"path": {"const": "point"}, "value": {"$ref": "#/$defs/ModifierParams/properties/point"}}},
+                {"properties": {"path": {"const": "normal"}, "value": {"$ref": "#/$defs/ModifierParams/properties/normal"}}},
+                {"properties": {"path": {"const": "keep"}, "value": {"$ref": "#/$defs/ModifierParams/properties/keep"}}},
+                {"properties": {"path": {"const": "cap"}, "value": {"$ref": "#/$defs/ModifierParams/properties/cap"}}},
+                {"properties": {"path": {"const": "cap_material"}, "value": {"$ref": "#/$defs/ModifierParams/properties/cap_material"}}},
+                {"properties": {"path": {"const": "coplanar"}, "value": {"$ref": "#/$defs/ModifierParams/properties/coplanar"}}}
               ]
             },
             {
@@ -2039,8 +2089,17 @@
             "axis": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]},
             "rotate_deg": {"type": "number"},
             "space": {"type": "string", "enum": ["local", "world"]},
+            "check_instance_phase": {"type": "boolean", "default": false},
             "output": {"type": "string", "enum": ["authored", "preview"]},
             "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "if": {"required": ["check_instance_phase"], "properties": {"check_instance_phase": {"const": true}}},
+          "then": {
+            "properties": {"output": {"const": "authored"}},
+            "anyOf": [
+              {"properties": {"method": {"const": "world_tiled"}}},
+              {"required": ["space"], "properties": {"method": {"enum": ["box", "planar"]}, "space": {"const": "world"}}}
+            ]
           },
           "additionalProperties": false
         },
@@ -2278,6 +2337,7 @@
         "CSG_INVALID_INPUT",
         "CSG_BACKEND_FAILURE",
         "PROVENANCE_INCOMPLETE",
+        "SELECTOR_GUARD_FAILED",
         "RESOURCE_BUDGET_EXCEEDED",
         "SUBDIV_TRANSITION_UNSUPPORTED",
         "MODIFIER_CYCLE_DETECTED",
@@ -2444,8 +2504,188 @@
       "additionalProperties": false,
       "minProperties": 1
     },
+    "BoundaryLoop": {
+      "type": "array",
+      "items": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+      "minItems": 3,
+      "uniqueItems": true
+    },
     "Modifier": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "source_part", "max_distance"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "transfer_surface"},
+            "source_part": {"$ref": "#/$defs/Id"},
+            "max_distance": {"type": "number", "exclusiveMinimum": 0},
+            "normals": {"type": "boolean", "default": true},
+            "uv_channels": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true, "default": []},
+            "materials": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "if": {"required": ["normals"], "properties": {"normals": {"const": false}}},
+          "then": {"anyOf": [
+            {"required": ["materials"], "properties": {"materials": {"const": true}}},
+            {"required": ["uv_channels"], "properties": {"uv_channels": {"minItems": 1}}}
+          ]},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "cleanup"},
+            "repair": {"type": "boolean", "default": true},
+            "weld": {"type": "boolean", "default": true},
+            "dissolve": {"type": "boolean", "default": true},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "not": {
+            "required": ["repair", "weld", "dissolve"],
+            "properties": {"repair": {"const": false}, "weld": {"const": false}, "dissolve": {"const": false}}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "edge"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "loop_cut"},
+            "edge": {"$ref": "#/$defs/EdgeIndices"},
+            "t": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.5},
+            "allow_boundary": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "axis", "pivot", "interval", "angle_deg", "toward"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "bend"},
+            "axis": {"$ref": "#/$defs/Axis"},
+            "pivot": {"$ref": "#/$defs/Vec3"},
+            "interval": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Increasing local metres from pivot along signed axis."},
+            "toward": {"$ref": "#/$defs/Axis", "description": "Perpendicular to the longitudinal axis."},
+            "angle_deg": {"type": "number"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "not": {"anyOf": [
+            {"properties": {"axis": {"enum": ["+X", "-X"]}, "toward": {"enum": ["+X", "-X"]}}},
+            {"properties": {"axis": {"enum": ["+Y", "-Y"]}, "toward": {"enum": ["+Y", "-Y"]}}},
+            {"properties": {"axis": {"enum": ["+Z", "-Z"]}, "toward": {"enum": ["+Z", "-Z"]}}}
+          ]},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "axis", "pivot", "interval", "end_scale"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "taper"},
+            "axis": {"$ref": "#/$defs/Axis"},
+            "pivot": {"$ref": "#/$defs/Vec3"},
+            "interval": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Increasing local metres from pivot along signed axis."},
+            "end_scale": {"type": "number", "exclusiveMinimum": 0},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "axis", "pivot", "interval", "angle_deg"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "twist"},
+            "axis": {"$ref": "#/$defs/Axis"},
+            "pivot": {"$ref": "#/$defs/Vec3"},
+            "interval": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Increasing local metres from pivot along signed axis."},
+            "angle_deg": {"type": "number"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "path", "axis", "source"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "curve_deform"},
+            "path": {"$ref": "#/$defs/Path", "properties": {"closed": {"const": false}}},
+            "axis": {"$ref": "#/$defs/Axis"},
+            "source": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Increasing signed local axis coordinates, fit to the open path."},
+            "tolerance": {"type": "number", "exclusiveMinimum": 0, "default": 0.0005},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "selector", "target_parts", "direction", "max_distance"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "project_vertices"},
+            "selector": {"$ref": "#/$defs/Selector", "properties": {"domain": {"const": "vertex"}}},
+            "target_parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+            "direction": {"$ref": "#/$defs/Direction"},
+            "max_distance": {"type": "number", "exclusiveMinimum": 0},
+            "normal_offset": {"type": "number", "default": 0},
+            "keep_on_miss": {"type": "boolean", "default": false},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "first", "second"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "bridge_loops"},
+            "first": {"$ref": "#/$defs/BoundaryLoop"},
+            "second": {"$ref": "#/$defs/BoundaryLoop"},
+            "offset": {"type": "integer", "minimum": 0, "default": 0},
+            "reverse": {"type": "boolean", "default": false},
+            "material": {"$ref": "#/$defs/Id"},
+            "tag": {"type": "string", "minLength": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["id", "enabled", "kind", "space", "point", "normal", "keep"],
+          "properties": {
+            "id": {"$ref": "#/$defs/Id"},
+            "enabled": {"type": "boolean"},
+            "kind": {"const": "bisect"},
+            "space": {"enum": ["local", "world"]},
+            "point": {"$ref": "#/$defs/Vec3"},
+            "normal": {"$ref": "#/$defs/Direction"},
+            "keep": {"enum": ["positive", "negative"]},
+            "cap": {"type": "boolean", "default": false},
+            "cap_material": {"$ref": "#/$defs/Id"},
+            "coplanar": {"enum": ["keep", "discard"], "default": "keep"},
+            "tag": {"type": "string", "minLength": 1},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "if": {"anyOf": [{"required": ["cap_material"]}, {"required": ["tag"]}]},
+          "then": {"required": ["cap"], "properties": {"cap": {"const": true}}},
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": ["id", "enabled", "kind", "sharpness"],
@@ -2765,8 +3005,17 @@
             "axis": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]},
             "rotate_deg": {"type": "number"},
             "space": {"type": "string", "enum": ["local", "world"]},
+            "check_instance_phase": {"type": "boolean", "default": false},
             "output": {"type": "string", "enum": ["authored", "preview"]},
             "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "if": {"required": ["check_instance_phase"], "properties": {"check_instance_phase": {"const": true}}},
+          "then": {
+            "properties": {"output": {"const": "authored"}},
+            "anyOf": [
+              {"properties": {"method": {"const": "world_tiled"}}},
+              {"required": ["space"], "properties": {"method": {"enum": ["box", "planar"]}, "space": {"const": "world"}}}
+            ]
           },
           "additionalProperties": false
         },
@@ -2869,7 +3118,25 @@
         "rotate_deg": {"type": "number"},
         "output": {"type": "string", "enum": ["authored", "preview"]},
         "flip_u": {"type": "boolean"},
-        "flip_v": {"type": "boolean"}
+        "flip_v": {"type": "boolean"},
+        "path": {"$ref": "#/$defs/Path", "properties": {"closed": {"const": false}}},
+        "source": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Increasing signed local axis coordinates, fit to the open path."},
+        "tolerance": {"type": "number", "exclusiveMinimum": 0, "default": 0.0005},
+        "target_parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        "max_distance": {"type": "number", "exclusiveMinimum": 0},
+        "normal_offset": {"type": "number", "default": 0},
+        "keep_on_miss": {"type": "boolean", "default": false},
+        "first": {"$ref": "#/$defs/BoundaryLoop"},
+        "second": {"$ref": "#/$defs/BoundaryLoop"},
+        "reverse": {"type": "boolean", "default": false},
+        "material": {"$ref": "#/$defs/Id"},
+        "tag": {"type": "string", "minLength": 1},
+        "point": {"$ref": "#/$defs/Vec3"},
+        "normal": {"$ref": "#/$defs/Direction"},
+        "keep": {"enum": ["positive", "negative"]},
+        "cap": {"type": "boolean", "default": false},
+        "cap_material": {"$ref": "#/$defs/Id"},
+        "coplanar": {"enum": ["keep", "discard"], "default": "keep"}
       },
       "additionalProperties": false,
       "minProperties": 1
@@ -2945,7 +3212,7 @@
     "Polygon": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 3, "uniqueItems": true},
     "EdgeIndices": {
       "type": "array",
-      "items": {"type": "integer", "minimum": 0},
+      "items": {"type": "integer", "minimum": 0, "maximum": 4294967295},
       "minItems": 2,
       "maxItems": 2,
       "uniqueItems": true

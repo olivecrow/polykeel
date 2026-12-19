@@ -1,5 +1,92 @@
 use super::*;
 use spatial::{AnchorRef as Ref, Placement, PlacementKind as P};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathOrientation {
+    #[default]
+    Keep,
+    Upright,
+    Tangent,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SamplePathRequest {
+    pub path: CurvePath,
+    pub spacing: Option<f64>,
+    pub count: Option<usize>,
+    pub closed: Option<bool>,
+    #[serde(default)]
+    pub orientation: PathOrientation,
+    pub forward: Option<Axis>,
+    pub tolerance: Option<f64>,
+}
+
+impl Session {
+    /// A scene-independent query. Only this explicit call returns placement records.
+    pub fn sample_path(&self, req: SamplePathRequest) -> Result<Vec<k::PathPlacement>> {
+        let distribution = match (req.spacing, req.count) {
+            (Some(s), None) if s.is_finite() && s > 0. => k::PathDistribution::Spacing(s),
+            (None, Some(n)) if n > 0 => k::PathDistribution::Count(n),
+            _ => return Err(invalid("supply exactly one positive spacing or count")),
+        };
+        let (path, closed, tension) = distance_curve(req.path, req.closed)?;
+        let frame = match req.orientation {
+            PathOrientation::Keep => None,
+            PathOrientation::Upright => Some(k::FrameMode::Upright),
+            PathOrientation::Tangent => Some(k::FrameMode::Bishop),
+        };
+        let forward = axis_vector(req.forward.unwrap_or(Axis::PosZ));
+        path.sample_by_distance(k::PathSampling {
+            distribution,
+            closed,
+            tension,
+            tolerance: req.tolerance.unwrap_or(0.0005),
+            frame,
+            forward,
+        })
+    }
+}
+
+pub(super) fn axis_vector(axis: Axis) -> DVec3 {
+    match axis {
+        Axis::PosX => DVec3::X,
+        Axis::NegX => -DVec3::X,
+        Axis::PosY => DVec3::Y,
+        Axis::NegY => -DVec3::Y,
+        Axis::PosZ => DVec3::Z,
+        Axis::NegZ => -DVec3::Z,
+    }
+}
+
+pub(super) fn distance_curve(
+    path: CurvePath,
+    requested_closed: Option<bool>,
+) -> Result<(k::CurvePath, bool, f64)> {
+    let mut closed = requested_closed.unwrap_or(false);
+    let mut tension = 0.;
+    // Take the original cubic controls before the legacy tessellation in nodes::curve.
+    let path = match path {
+        CurvePath::Polyline { points } => k::CurvePath::Polyline(points),
+        CurvePath::CubicBezier { points } => k::CurvePath::CubicBezier(points),
+        CurvePath::CatmullRom {
+            points,
+            closed: wrap,
+            tension: value,
+            ..
+        } => {
+            if requested_closed.zip(wrap).is_some_and(|(a, b)| a != b) {
+                return Err(invalid("conflicting closed flags"));
+            }
+            closed = wrap.unwrap_or(closed);
+            tension = value.unwrap_or_default();
+            k::CurvePath::CatmullRom(points)
+        }
+    };
+    Ok((path, closed, tension))
+}
+
 fn anchor(r: &AnchorRef) -> Ref {
     Ref {
         part: key(&r.part),
@@ -12,7 +99,35 @@ fn target(r: &RelationTarget) -> Ref {
         RelationTarget::Anchor(a) => anchor(a),
     }
 }
-pub fn solve(doc: &SceneDocument, world: &mut WorldAssembly) -> Result<()> {
+/// Only pose-producing relations require an early solve for world edits.
+pub(super) fn moved_part(rule: &RelationDef) -> Option<&PartId> {
+    use RelationDef::*;
+    match rule {
+        Attach { source, .. } => Some(&source.part),
+        OffsetFrom { source, .. } | Align { source, .. } => Some(match source {
+            RelationTarget::Part(p) => p,
+            RelationTarget::Anchor(a) => &a.part,
+        }),
+        SupportedBy {
+            mode: SupportMode::Solve,
+            part,
+            ..
+        }
+        | OnTopOf { part, .. }
+        | Between { part, .. }
+        | LookAt { part, .. }
+        | AlongPath { part, .. }
+        | SnapToSurface { part, .. } => Some(part),
+        SupportedBy {
+            mode: SupportMode::Validate,
+            ..
+        }
+        | Inside { .. }
+        | KeepClear { .. } => None,
+    }
+}
+
+pub fn solve(doc: &SceneDocument, world: &mut WorldAssembly, validate: bool) -> Result<()> {
     use RelationDef::*;
     let mut rules = vec![];
     let mut supports = vec![];
@@ -177,6 +292,9 @@ pub fn solve(doc: &SceneDocument, world: &mut WorldAssembly) -> Result<()> {
     }
     for p in world.parts.values_mut() {
         p.placed = world.scene.parts[&p.placed.key].clone();
+    }
+    if !validate {
+        return Ok(());
     }
     for (id, relation) in &doc.relations {
         match relation {

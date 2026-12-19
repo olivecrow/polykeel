@@ -3,6 +3,7 @@
 
 pub mod gltf_io;
 pub mod handoff_io;
+pub mod inventory;
 pub mod obj_io;
 pub mod publish;
 pub mod texture_io;

@@ -21,6 +21,37 @@ SQUARE = [[-.2, -.2], [.2, -.2], [.2, .2], [-.2, .2]]
 PATH = [[0, 0, 0], [0, 0, 2]]
 
 
+class OperationNames(unittest.TestCase):
+    def test_scene_names(self):
+        a, b = Scene("sample"), Scene("sample")
+        a.box("p", 1).sub().fair().finish(.01).smooth()
+        part = b.box("p", 1)
+        self.assertIs(part.subdivide().relax_vertices().edge_finish(.01).smooth_shading(), part)
+        self.assertEqual(a.to_dict(), b.to_dict())
+        self.assertEqual([m["kind"] for m in b.to_dict()["parts"]["p"]["modifiers"]],
+                         ["subdivide", "fair", "edge_finish", "smooth_shading"])
+
+    def test_edit_names(self):
+        from unittest.mock import Mock
+        from polykeel import Edit
+        for full in (False, True):
+            old, new = Mock(), Mock()
+            a = Edit(old, "sample", 1, "op").part("p").sub().finish(.01)
+            b = Edit(new, "sample", 1, "op").part("p").subdivide().edge_finish(.01)
+            if full:
+                a.smooth()
+                b.smooth_shading()
+            a.freeze("prior", "saved").commit()
+            b.freeze_modifiers("prior", "saved").commit()
+            self.assertEqual(old.mock_calls, new.mock_calls)
+            if full:
+                new.patch.assert_called_once()
+            else:
+                self.assertEqual(new.patch_compact.call_args.args[0]["do"],
+                                 [["sub", "p", 1, 1], ["finish", "p", .01, 2],
+                                  ["freeze", "p", "prior", "saved", "final"]])
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self):
         # Inherit the workspace ACL (Windows Python 3.13+ restricts mkdtemp to its owner).

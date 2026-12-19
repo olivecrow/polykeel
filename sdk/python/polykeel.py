@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 from types import MappingProxyType
@@ -39,6 +40,103 @@ class PolykeelError(RuntimeError):
         super().__init__(error["message"])
         self.code = error["code"]
         self.data = error.get("data")
+        self.field = error.get("field")
+        native = self.data.get("code") if isinstance(self.data, dict) else None
+        self.native_code = error.get("native_code", native)
+        self.retryable = error.get("retryable")
+
+
+def check_glb(path, *, require_uv=(), allow_open=(), budgets=None,
+              scene=None, checks=None, output_dir=None, exe_path=None):
+    """Run the read-only Keel check job. Return the envelope even on a failed verdict.
+
+    Paths are relative to the calling process. Pass a scene file for its declared
+    checks and a fresh output_dir to retain all part costs and findings.
+    """
+    def names(value):
+        return [value] if isinstance(value, str) else list(value)
+
+    params = _fields(budgets=budgets, require_uv=names(require_uv), allow_open=names(allow_open),
+                     checks=None if checks is None else names(checks))
+    job = _fields(interface_version=1, request_id=uuid4().hex, params=params,
+                  inputs=_fields(glb=path, scene=scene), output_dir=output_dir)
+    call = subprocess.run([exe_path or _executable(), "check", "--request", "-", "--json"],
+                          input=json.dumps(job, default=os.fspath, allow_nan=False),
+                          encoding="utf-8", capture_output=True)
+    try:
+        result = json.loads(call.stdout)
+    except ValueError as e:
+        raise RuntimeError(f"Missing check response (exit {call.returncode})") from e
+    if (not isinstance(result, dict) or result.get("tool") != "polykeel"
+            or result.get("interface_version") != 1 or result.get("operation") != "check"
+            or result.get("request_id") != job["request_id"]):
+        raise RuntimeError("Unexpected check response")
+    if result.get("ok") is False and call.returncode in (1, 2) and result.get("passed") is None:
+        raise PolykeelError(result["error"])
+    if (result.get("ok") is not True or call.returncode not in (0, 3)
+            or result.get("passed") is not (call.returncode == 0)):
+        raise RuntimeError("Unexpected check result or exit status")
+    return result
+
+
+def _finite_components(values, size, name):
+    if not isinstance(values, (tuple, list)) or len(values) != size or any(
+            type(v) not in (int, float) or not math.isfinite(v) for v in values):
+        raise ValueError(f"expected {size} finite numbers for {name}")
+    return tuple(values)
+
+
+def _unit_rotation(values):
+    q = _finite_components(values, 4, "rotation_xyzw")
+    if abs(math.hypot(*q) - 1) > 1e-7:
+        raise ValueError("expected a unit quaternion")
+    return q
+
+
+@dataclass(frozen=True)
+class PathPlacement:
+    """World position and distance in metres. None keeps the part's rotation."""
+    distance: float
+    position: tuple[float, float, float]
+    rotation_xyzw: tuple[float, float, float, float] | None = None
+
+    def __post_init__(self):
+        if type(self.distance) not in (float, int) or not math.isfinite(self.distance) or self.distance < 0:
+            raise ValueError("distance must be finite and nonnegative")
+        object.__setattr__(self, "position", _finite_components(self.position, 3, "position"))
+        if self.rotation_xyzw is not None:
+            object.__setattr__(self, "rotation_xyzw", _unit_rotation(self.rotation_xyzw))
+
+
+@dataclass(frozen=True)
+class SurfacePlacement:
+    """World pose, uniform source-scale multiplier and evaluated polygon index."""
+    position: tuple[float, float, float]
+    rotation_xyzw: tuple[float, float, float, float]
+    scale: float
+    face: int
+
+    def __post_init__(self):
+        object.__setattr__(self, "position", _finite_components(self.position, 3, "position"))
+        object.__setattr__(self, "rotation_xyzw", _unit_rotation(self.rotation_xyzw))
+        if _number(self.scale, "scale") <= 0 or type(self.face) is not int or self.face < 0:
+            raise ValueError("expected positive scale and a nonnegative face index")
+
+
+@dataclass(frozen=True)
+class ScatterResult:
+    """Pass this iterable directly to place_instances after checking shortfall."""
+    placements: tuple[SurfacePlacement, ...]
+    area_m2: float
+    requested: int
+    attempts: int
+    shortfall: int
+
+    def __iter__(self):
+        return iter(self.placements)
+
+    def __len__(self):
+        return len(self.placements)
 
 
 class PolykeelSession:
@@ -65,8 +163,10 @@ class PolykeelSession:
                 encoding="utf-8", errors="strict", bufsize=1,
             )
             try:
-                if self.describe()["protocol_version"] != 1:
+                description = self.describe()
+                if description["protocol_version"] != 1:
                     raise RuntimeError("Unsupported Polykeel protocol")
+                self._capabilities = frozenset(description.get("capabilities", ()))
             except BaseException:
                 self._stop()
                 raise
@@ -96,6 +196,45 @@ class PolykeelSession:
 
     def describe(self):
         return self._rpc("describe", protocol_versions=[1])
+
+    def sample_path(self, path, *, spacing=None, count=None, closed=None,
+                    orientation="keep", forward="+Z", tolerance=.0005):
+        """Read ordered PathPlacement records without loading or modifying a scene.
+
+        Supply spacing in metres or a count. Paths are world XYZ points or a scene
+        path dict. Use keep, upright (+Y up) or tangent and a signed local forward axis.
+        """
+        if self._proc is None:
+            self.__enter__()
+        if "sample_path" not in self._capabilities:
+            raise RuntimeError("This CLI lacks sample_path. Rebuild polykeel-cli or set exe_path.")
+        if isinstance(forward, str):
+            forward = forward.upper()
+            if forward in ("X", "Y", "Z"):
+                forward = "+" + forward
+        records = self._rpc("sample_path", path=_curve(path), orientation=orientation,
+                            forward=forward, tolerance=tolerance,
+                            **_fields(spacing=spacing, count=count, closed=closed))
+        return tuple(PathPlacement(**record) for record in records)
+
+    def scatter_surface(self, part, *, faces=None, count=None, density=None, seed=0,
+                        min_distance=0, align_normal=True, scale=(1, 1),
+                        rotation_deg=(0, 0), max_attempts=None):
+        """Sample one evaluated placement. Density is points/m² and separation is 3D metres.
+
+        Return a ScatterResult with absolute rotations, uniform scale multipliers
+        and a bounded attempt count. No instances are created by this query.
+        """
+        if self._proc is None:
+            self.__enter__()
+        if "scatter_surface" not in self._capabilities:
+            raise RuntimeError("This CLI lacks scatter_surface. Rebuild polykeel-cli or set exe_path.")
+        out = self._rpc("scatter_surface", part=_part_id(part), revision=self.revision,
+                        seed=seed, min_distance=min_distance, align_normal=align_normal,
+                        scale=scale, rotation_deg=rotation_deg,
+                        **_fields(faces=faces, count=count, density=density, max_attempts=max_attempts))
+        out["placements"] = tuple(SurfacePlacement(**p) for p in out["placements"])
+        return ScatterResult(**out)
 
     def _load(self, replace, base_revision, **source):
         if base_revision is None and replace and self.scene_id is not None:
@@ -278,11 +417,47 @@ def _target(part, target):
     return target
 
 
+def _identifier(value, name):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", value):
+        raise ValueError(f"expected a valid {name} ID")
+    return value
+
+
+def _number(value, name):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"expected a finite number for {name}")
+    return value
+
+
+def _named_axis(value):
+    name = value.upper() if isinstance(value, str) else ""
+    if name in ("X", "Y", "Z"):
+        name = "+" + name
+    if name not in ("+X", "-X", "+Y", "-Y", "+Z", "-Z"):
+        raise ValueError("expected a named axis")
+    return name
+
+
+def _direction(value):
+    result = _finite_components(_axis(value), 3, "direction")
+    if not any(result):
+        raise ValueError("expected a nonzero direction")
+    return result
+
+
+def _flags(*values):
+    if any(type(v) is not bool for v in values):
+        raise ValueError("expected boolean flags")
+
+
 class _Modifiers:
     """Shared fluent arguments for scene stacks and full-precision patch operations."""
 
     def smooth(self, angle_deg=45, **options):
+        """Smooth shading normals without moving vertices."""
         return self._modifier("smooth_shading", None, options, angle_deg=angle_deg)
+
+    smooth_shading = smooth
 
     def subdivide(self, levels=1, final_levels=None, **options):
         final = levels if final_levels is None else final_levels
@@ -303,11 +478,26 @@ class _Modifiers:
                               width=width, segments=segments, profile=1)
 
     def finish(self, width, segments=2, angle_deg=30, selector=None, clamp_overlap=None, **options):
+        """Bevel sharp edges and request weighted normals. Width is in meters."""
         options.update(_fields(selector=selector, clamp_overlap=clamp_overlap))
         if angle_deg != 30:
             options["angle_deg"] = angle_deg
         return self._modifier("edge_finish", ["finish", self.id, width, segments], options,
                               width=width, segments=segments, angle_deg=30, weighted_normals=True)
+
+    edge_finish = finish
+
+    def hard_edges(self, selector=None, **options):
+        """Mark edges before computing normals. Omit the selector for all edges."""
+        return self._modifier("hard_edge", None, options, selector=selector)
+
+    def uv_seams(self, selector, **options):
+        """Mark selected seams without unwrapping or modifying a UV channel."""
+        return self._modifier("uv_seam", None, options, selector=selector)
+
+    def weighted_normals(self, **options):
+        """Compute weighted corner normals without beveling."""
+        return self.edge_finish(0, **options)
 
     def crease(self, sharpness=1.0, selector=None, strength=1.0, **options):
         options.update(_fields(selector=selector))
@@ -327,6 +517,152 @@ class _Modifiers:
                               target=target, translation=delta, radius=radius, falloff=radius,
                               curve="smoothstep", space="local", distance_metric="connected")
 
+    def _stack_edit(self, kind, options, **fields):
+        """Validate metadata before appending an unmodulated stack operation."""
+        _identifier(self.id, "part")
+        if isinstance(self, PartHandle):
+            self._require_inherited("modifiers")
+        unknown = options.keys() - {"id", "enabled", "extensions"}
+        if unknown:
+            raise ValueError(f"unsupported {kind} option {min(unknown)}")
+        if "id" in options:
+            _identifier(options["id"], "modifier")
+        if "enabled" in options:
+            _flags(options["enabled"])
+        if "extensions" in options and not isinstance(options["extensions"], dict):
+            raise ValueError("extensions must be an object")
+        return self._modifier(kind, None, options, **fields)
+
+    def _deform(self, kind, axis, pivot, interval, options, **fields):
+        start, end = _finite_components(interval, 2, "interval")
+        if end <= start or not math.isfinite(end - start):
+            raise ValueError("expected an increasing deformation interval")
+        return self._stack_edit(kind, options, axis=_named_axis(axis),
+                              pivot=_finite_components(pivot, 3, "pivot"),
+                              interval=(start, end), **fields)
+
+    def bend(self, angle_deg, *, axis, toward, interval, pivot=(0, 0, 0), **options):
+        """Bend along a local axis toward a perpendicular axis over a signed metre interval."""
+        toward = _named_axis(toward)
+        if _named_axis(axis)[1] == toward[1]:
+            raise ValueError("bend toward must be perpendicular to axis")
+        return self._deform("bend", axis, pivot, interval, options, toward=toward,
+                            angle_deg=_number(angle_deg, "angle_deg"))
+
+    def taper(self, end_scale, *, axis, interval, pivot=(0, 0, 0), **options):
+        """Scale both transverse dimensions linearly from 1 to end_scale."""
+        if _number(end_scale, "end_scale") <= 0:
+            raise ValueError("taper requires a positive end_scale")
+        return self._deform("taper", axis, pivot, interval, options, end_scale=end_scale)
+
+    def twist(self, angle_deg, *, axis, interval, pivot=(0, 0, 0), **options):
+        """Rotate the section about the signed local axis through pivot, right handed."""
+        return self._deform("twist", axis, pivot, interval, options,
+                            angle_deg=_number(angle_deg, "angle_deg"))
+
+    def curve_deform(self, path, *, axis, source, tolerance=.0005, **options):
+        """Fit a signed local axis interval in metres to an open path, without subdivision."""
+        axis = _named_axis(axis)
+        lo, hi = _finite_components(source, 2, "source")
+        if hi <= lo or _number(tolerance, "tolerance") <= 0:
+            raise ValueError("expected increasing source coordinates and positive tolerance")
+        path = _curve(path)
+        if path.get("closed") or path.get("kind") not in ("polyline", "cubic_bezier", "catmull_rom"):
+            raise ValueError("expected an open polyline, cubic_bezier or catmull_rom")
+        points = [_finite_components(p, 3, "path point") for p in path["points"]]
+        if (len(points) < 2 or path["kind"] == "catmull_rom" and len(points) < 3
+                or path["kind"] == "cubic_bezier" and len(points) != 4
+                or path["kind"] == "polyline" and any(a == b for a, b in zip(points, points[1:]))):
+            raise ValueError("invalid curve points or zero-length segment")
+        return self._stack_edit("curve_deform", options, path=dict(path, points=points),
+                              axis=axis, source=[lo, hi], tolerance=tolerance)
+
+    def project_vertices(self, selector, targets, *, direction, max_distance,
+                         normal_offset=0, keep_on_miss=False, **options):
+        """Raycast selected vertices in world metres. Targets are part IDs or handles.
+
+        Sel.vertices.world_bounds(lo, hi) takes world XYZ corners, even with
+        .space("local"). An empty selection can succeed without casting a ray.
+        Use selector.expect(n) for a known selection count, including misses.
+        Check pk.build()["projection"]["projected"] for the actual hit count.
+        """
+        if not isinstance(selector, dict) or selector.get("domain") != "vertex":
+            raise ValueError("expected a vertex selector")
+        if isinstance(targets, (str, PartHandle)):
+            targets = [targets]
+        ids = [_identifier(_part_id(p), "target part") for p in targets]
+        if len(set(ids)) != len(ids) or not any(p != self.id for p in ids):
+            raise ValueError("expected distinct target parts other than the source")
+        if _number(max_distance, "max_distance") <= 0:
+            raise ValueError("expected positive max_distance")
+        _flags(keep_on_miss)
+        return self._stack_edit("project_vertices", options, selector=selector, target_parts=ids,
+                              direction=_direction(direction), max_distance=max_distance,
+                              normal_offset=_number(normal_offset, "normal_offset"),
+                              keep_on_miss=keep_on_miss)
+
+    def transfer_surface(self, source, *, max_distance, normals=True, uv_channels=(),
+                         materials=False, **options):
+        """Copy named attributes from one nearby part in world metres, without moving vertices."""
+        source = _identifier(_part_id(source), "source part")
+        if source == self.id or _number(max_distance, "max_distance") <= 0:
+            raise ValueError("use a different source part and positive max_distance")
+        _flags(normals, materials)
+        if isinstance(uv_channels, str):
+            uv_channels = [uv_channels]
+        channels = [_identifier(name, "UV channel") for name in uv_channels]
+        if len(set(channels)) != len(channels) or not (normals or materials or channels):
+            raise ValueError("select normals, distinct UV channels or materials")
+        if isinstance(self, PartHandle) and set(channels).intersection(self._attached_uvs()):
+            raise ValueError("choose a channel without an external attachment")
+        return self._stack_edit("transfer_surface", options, source_part=source,
+                              max_distance=max_distance, normals=normals,
+                              uv_channels=channels, materials=materials)
+
+    def cleanup(self, *, repair=True, weld=True, dissolve=True, **options):
+        """Opt in to conservative repair, exact boundary welding and flat triangle pairing.
+
+        Preview with Edit.commit(dry_run=True). Inspect extensions.edits by modifier ID.
+        """
+        _flags(repair, weld, dissolve)
+        if not (repair or weld or dissolve):
+            raise ValueError("enable at least one cleanup step")
+        return self._stack_edit("cleanup", options, repair=repair, weld=weld, dissolve=dissolve)
+
+    def loop_cut(self, edge, t=.5, *, allow_boundary=False, **options):
+        """Trace opposite quad edges from a directed vertex pair. Split once at fraction t."""
+        if (not isinstance(edge, (list, tuple)) or len(edge) != 2
+                or any(type(v) is not int or not 0 <= v < 2**32 for v in edge)
+                or edge[0] == edge[1] or not 0 < _number(t, "t") < 1):
+            raise ValueError("expected a directed vertex pair and 0 < t < 1")
+        _flags(allow_boundary)
+        return self._stack_edit("loop_cut", options, edge=tuple(edge), t=t,
+                              allow_boundary=allow_boundary)
+
+    def bridge_loops(self, first, second, *, offset=0, reverse=False, material=None, tag=None, **options):
+        """Join ordered boundary vertex lists. Start at second[offset], then step +1 or -1."""
+        first, second = list(first), list(second)
+        n = len(first)
+        if (n < 3 or len(second) != n or type(offset) is not int or not 0 <= offset < n
+                or any(type(i) is not int or not 0 <= i < 2**32 for i in first + second)
+                or len(set(first + second)) != 2*n):
+            raise ValueError("expected disjoint equal rings and an in-range offset")
+        _flags(reverse)
+        return self._stack_edit("bridge_loops", options, first=first, second=second,
+                              offset=offset, reverse=reverse, **_fields(material=material, tag=tag))
+
+    def bisect(self, point, normal, *, space, keep="positive", cap=False, cap_material=None,
+               coplanar="keep", tag=None, **options):
+        """Keep one side of a local or world plane, optionally closing simple cut loops."""
+        if space not in ("local", "world") or keep not in ("positive", "negative"):
+            raise ValueError("expected local or world and positive or negative")
+        _flags(cap)
+        if coplanar not in ("keep", "discard") or not cap and (cap_material is not None or tag is not None):
+            raise ValueError("expected keep or discard, and cap=True for cap_material or tag")
+        return self._stack_edit("bisect", options, point=_finite_components(point, 3, "point"),
+                              normal=_direction(normal), space=space, keep=keep, cap=cap,
+                              coplanar=coplanar, **_fields(cap_material=cap_material, tag=tag))
+
     def weld(self, distance, scope="boundary", **options):
         return self._modifier("weld", ["weld", self.id, distance, scope], options,
                               distance=distance, scope=scope)
@@ -345,7 +681,7 @@ class Edit(_Modifiers):
         self._ops = []
 
     def part(self, part):
-        self.id = part
+        self.id = _part_id(part)
         return self
 
     def _add(self, compact, *operations):
@@ -396,9 +732,12 @@ class Edit(_Modifiers):
                          dict(op="uv_transform", part=self.id, channel=channel, **options))
 
     def freeze(self, through, checkpoint_id, profile="final"):
+        """Queue a checkpoint through the given modifier ID inclusive. Keep the recipe."""
         return self._add(["freeze", self.id, through, checkpoint_id, profile],
                          dict(op="freeze_modifiers", part=self.id, through=through,
                               checkpoint_id=checkpoint_id, profile=profile, retain_recipe=True))
+
+    freeze_modifiers = freeze
 
     def _send(self, check=None, see=None, **options):
         if not self._ops:
@@ -496,6 +835,8 @@ class _Selector(dict):
     def _combine(self, op, other):
         if not isinstance(other, _Selector) or self["domain"] != other["domain"]:
             raise ValueError("combine selectors from the same domain")
+        if "grow" in self or "grow" in other:
+            raise ValueError("combine seeds before grow()")
         if "guard" in self or "guard" in other:
             raise ValueError("apply expect() to the combined selector")
         if "space" in self and "space" in other and self["space"] != other["space"]:
@@ -510,7 +851,24 @@ class _Selector(dict):
         return self._combine("or", other)
 
     def __invert__(self):
+        if "grow" in self:
+            raise ValueError("invert seeds before grow()")
         return _Selector(self, where={"not": self["where"]})
+
+    def grow(self, steps=None, *, max_angle_deg=None, stop_at_material=False,
+             stop_at_hard_edge=False, stop_at_uv_seam=False):
+        """Grow face seeds across shared edges. Omit steps for the connected region."""
+        if self["domain"] != "face" or "grow" in self or "guard" in self:
+            raise ValueError("grow face seeds once, before expect()")
+        if steps is not None and (type(steps) is not int or not 0 <= steps < 2**32):
+            raise ValueError("expected nonnegative integer steps")
+        if max_angle_deg is not None and not 0 <= _number(max_angle_deg, "max_angle_deg") <= 180:
+            raise ValueError("expected max_angle_deg in [0, 180]")
+        _flags(stop_at_material, stop_at_hard_edge, stop_at_uv_seam)
+        return _Selector(self, grow=_fields(steps=steps, max_angle_deg=max_angle_deg,
+                                           stop_at_material=stop_at_material,
+                                           stop_at_hard_edge=stop_at_hard_edge,
+                                           stop_at_uv_seam=stop_at_uv_seam))
 
     def space(self, space):
         if space not in ("local", "world"):
@@ -540,7 +898,13 @@ class _Domain:
         return _Selector(domain=self.domain, where=dict(semantic=params))
 
     def bounds(self, min, max):
+        """Select elements inside a world-space box in metres.
+
+        Both corners are world XYZ coordinates even with .space("local").
+        """
         return self._geo("bounds", bounds=dict(min=min, max=max))
+
+    world_bounds = bounds
 
     def tag(self, t):
         return self._semantic(tag=t)
@@ -888,6 +1252,7 @@ class Geo(_Node):
 
     @staticmethod
     def sweep(profile, path, frame="bishop", miter_limit=None, up_hint=None, **options):
+        """Build geometry from a profile along a path. For swing clearance use checks."""
         return Geo("sweep", profile=_as_profile(profile), path=_curve(path), frame=frame,
                    miter_limit=miter_limit, up_hint=_axis(up_hint), **options)
 
@@ -1036,6 +1401,19 @@ class PartHandle(_Modifiers):
         self.id = id
         self._part = scene._doc["parts"][id]
 
+    def _active_variant(self):
+        name = self._part.get("variant") or "default"
+        return self._part.get("variants", {}).get(name, {})
+
+    def _require_inherited(self, field):
+        if self._active_variant().get(field) is not None:
+            name = self._part.get("variant") or "default"
+            raise ValueError(f"{self.id}: active variant {name} replaces {field}. "
+                             f"Edit variants.{name}.{field} or omit it to inherit the base value.")
+
+    def _attached_uvs(self):
+        return self._active_variant().get("uv_attachments", self._part.get("uv_attachments", {}))
+
     @property
     def node_id(self):
         return self._part["geometry"]
@@ -1113,6 +1491,61 @@ class PartHandle(_Modifiers):
         rotation = trs.get("rotation_xyzw") if rot_deg is None else _quat(*rot_deg)
         return self._copy_at(xyz, rotation, trs.get("scale") if scale is None else scale, id)
 
+    def place_instances(self, placements):
+        """Move this part to the first record, add the rest as instances, return self.
+
+        Use a source without instances or a relation controlling its pose.
+        A record's rotation is absolute when present. Validate before any edit.
+        """
+        doc = self.scene._doc
+        instances = doc.get("instances", {})
+        if any(i["part"] == self.id for i in instances.values()):
+            raise ValueError(f"{self.id} already has instances")
+        for key, relation in doc.get("relations", {}).items():
+            kind = relation["kind"]
+            if kind in ("inside", "keep_clear") or (
+                    kind == "supported_by" and relation.get("mode") == "validate"):
+                continue
+            owner = relation.get("source", relation.get("part"))
+            if (owner.get("part") if isinstance(owner, dict) else owner) == self.id:
+                raise ValueError(f"{self.id} is positioned by relation {key}")
+        # The exporter flattens each instance/part pair into one dotted ID.
+        exported = {f"{key}.{item['part']}" for key, item in instances.items()}
+        source = self._part.get("transform", {})
+        scale = source.get("scale")
+        if scale is not None and 0 in _finite_components(scale, 3, "scale"):
+            raise ValueError("scale must be nonsingular")
+        base = source.get("rotation_xyzw")
+        if base is not None:
+            base = _unit_rotation(base)
+        first, copies = None, {}
+        for i, record in enumerate(placements):
+            if not isinstance(record, (PathPlacement, SurfacePlacement)):
+                raise TypeError(f"expected a PathPlacement or SurfacePlacement at index {i}")
+            rotation = base if record.rotation_xyzw is None else record.rotation_xyzw
+            size = scale
+            if isinstance(record, SurfacePlacement):
+                size = [v * record.scale for v in (scale or [1, 1, 1])]
+                if 0 in _finite_components(size, 3, "placement scale"):
+                    raise ValueError("placement scale must be nonsingular")
+            transform = _placement(record.position, rotation, size)
+            if i == 0:
+                first = transform
+            else:
+                name = f"{self.id}.i.{i}"
+                if name in instances:
+                    raise ValueError(f"duplicate instances id {name}")
+                export_id = f"{name}.{self.id}"
+                if export_id in doc["parts"] or export_id in exported:
+                    raise ValueError(f"duplicate export id {export_id}")
+                copies[name] = dict(part=self.id, transform=transform)
+        if first is None:
+            raise ValueError("expected at least one placement")
+        self._part["transform"] = first
+        if copies:
+            doc.setdefault("instances", {}).update(copies)
+        return self
+
     def radial_instances(self, count, center=(0, 0, 0), radius=0.0, axis="y",
                          angle_deg=360.0, orient=True, start_angle_deg=0.0):
         """Place the original first. Positive angles follow the right-hand rule."""
@@ -1178,8 +1611,11 @@ class PartHandle(_Modifiers):
         return self
 
     def fair(self, iterations=1, strength=0.5, method="taubin", **options):
+        """Relax vertex positions. This can change the silhouette."""
         return self._modifier("fair", None, options, iterations=iterations,
                               strength=strength, method=method)
+
+    relax_vertices = fair
 
     def displace(self, amount, direction=None, seed=None, frequency=None, **options):
         return self._modifier("displace", None, options, amount=amount, direction=direction,
@@ -1238,11 +1674,94 @@ def _placement(translation, rotation_xyzw, scale):
                    scale=None if scale is None else _vec3(scale)) or None
 
 
+@dataclass(frozen=True)
+class TileMapping:
+    """Repeat an authored tile on LOD0. Reuse this frame across modules.
+
+    Box mapping uses the dominant face axis. Supply a plane normal for planar
+    mapping instead. Positive rotation acts on UV after division by tile size.
+    """
+    tile_size: float | tuple[float, float] = 1
+    origin: tuple[float, float, float] = (0, 0, 0)
+    space: str = "world"
+    axis: str | tuple[float, float, float] | None = None
+    rotate_deg: float = 0
+    channel: str = "uv0"
+    offset: tuple[float, float] = (0, 0)
+
+    def __post_init__(self):
+        size = self.tile_size
+        if type(size) in (int, float):
+            size = (size, size)
+        size = _finite_components(size, 2, "tile_size")
+        if min(size) < 1e-5 or self.space not in ("local", "world"):
+            raise ValueError("use local or world space and a tile size of at least 1e-5 m")
+        _identifier(self.channel, "UV channel")
+        _number(self.rotate_deg, "rotate_deg")
+        object.__setattr__(self, "tile_size", size)
+        object.__setattr__(self, "origin", _finite_components(self.origin, 3, "origin"))
+        object.__setattr__(self, "offset", _finite_components(self.offset, 2, "offset"))
+        if self.axis is not None:
+            object.__setattr__(self, "axis", _direction(self.axis))
+
+    def apply(self, part, material=None, *, bevel=0, edges=None, segments=1,
+              hard_angle=30, overrides=()):
+        """Append a finish and authored projection. Return the same PartHandle.
+
+        Each override is a (face selector, slot ID) pair and runs after the stack.
+        A nonzero bevel changes topology. Choose a free channel on imported parts.
+        """
+        if not isinstance(part, PartHandle):
+            raise TypeError("expected a PartHandle")
+        if _number(bevel, "bevel") < 0 or (edges is not None and not bevel):
+            raise ValueError("use a positive bevel width with an edge selection")
+        if type(segments) is not int or not 1 <= segments <= 4096:
+            raise ValueError("segments must be an integer in [1, 4096]")
+        if edges is not None and (not isinstance(edges, dict) or edges.get("domain") != "edge"):
+            raise ValueError("bevel needs an edge selector")
+        if hard_angle is not None and not 0 <= _number(hard_angle, "hard_angle") <= 180:
+            raise ValueError("expected hard_angle in [0, 180] or None")
+        if material is not None:
+            _identifier(material, "material")
+        overrides = tuple(overrides)
+        for faces, slot in overrides:
+            if not isinstance(faces, dict) or faces.get("domain") != "face":
+                raise ValueError("expected a face selector for each override")
+            _identifier(slot, "material")
+        part._require_inherited("modifiers")
+        if material is not None:
+            part._require_inherited("material")
+        if overrides:
+            part._require_inherited("material_overrides")
+        if self.channel in part._attached_uvs():
+            raise ValueError("choose a channel without an external attachment")
+        if material is not None:
+            part.material(material)
+        if bevel:
+            part.bevel(bevel, segments, selector=edges)
+        if hard_angle is not None:
+            part.hard_edges(Sel.edges.sharp(hard_angle))
+        part.weighted_normals()
+        method = "planar" if self.axis is not None else "box"
+        part.uv_project(self.channel, method, self.tile_size, space=self.space,
+                        axis=self.axis, origin=self.origin, rotate_deg=self.rotate_deg,
+                        check_instance_phase=True if self.space == "world" else None)
+        if any(self.offset):
+            part.uv_transform(self.channel, offset=self.offset)
+        for faces, slot in overrides:
+            part.material_override(faces, slot)
+        return part
+
+
 Part = PartHandle
 
 
 class SceneBuilder:
-    """Build SceneDocument JSON. Dimensions are metres. Use node_only=True for cutters."""
+    """Build SceneDocument JSON in metres, e.g. Scene("Panel_01").
+
+    The scene_id must match [A-Za-z_][A-Za-z0-9_.-]* (no spaces).
+    Use node_only=True for cutters.
+    """
 
     def __init__(self, scene_id, **options):
         self._doc = dict(schema_version=1, scene_id=scene_id, units="m", nodes={}, parts={}, **options)
@@ -1329,7 +1848,7 @@ class SceneBuilder:
         return self._shape(id, "box", min=min, size=size, **options)
 
     def cylinder(self, id, radius, height, segments=32, center=(0, 0, 0), axis=(0, 1, 0), **options):
-        return self._shape(id, "cylinder", center=center, axis=axis, radius=radius,
+        return self._shape(id, "cylinder", center=center, axis=_axis(axis), radius=radius,
                            height=height, segments=segments, **options)
 
     def cone(self, id, bottom_radius, height, top_radius=0, segments=32, **options):
@@ -1358,12 +1877,16 @@ class SceneBuilder:
                            segments=segments, **options)
 
     def disk(self, id, radius, normal=(0, 1, 0), segments=32, **options):
-        return self._shape(id, "disk", radius=radius, normal=normal, segments=segments, **options)
+        return self._shape(id, "disk", radius=radius, normal=_axis(normal), segments=segments, **options)
 
     def plane(self, id, size, center=(0, 0, 0), **options):
+        if "normal" in options:
+            options["normal"] = _axis(options["normal"])
         return self._shape(id, "plane", size=size, center=center, **options)
 
     def grid(self, id, size, subdivisions_x=1, subdivisions_y=1, **options):
+        if "normal" in options:
+            options["normal"] = _axis(options["normal"])
         return self._shape(id, "grid", size=size, subdivisions_x=subdivisions_x,
                            subdivisions_y=subdivisions_y, **options)
 
@@ -1371,6 +1894,8 @@ class SceneBuilder:
         return self.node(id, "profile", outer=outer, holes=holes, **options)
 
     def _profile(self, part, profile):
+        if isinstance(profile, Profile):
+            return self._emit(profile, part)
         if isinstance(profile, str):
             return profile
         params = profile if isinstance(profile, dict) else dict(outer=profile)
@@ -1401,6 +1926,7 @@ class SceneBuilder:
         return self._shape(id, "loft", sections=rings, **options)
 
     def sweep(self, id, profile, path, frame="bishop", **options):
+        """Build geometry from a profile along a path. For swing clearance use checks."""
         return self._shape(id, "sweep", profile=self._profile(id, profile), path=_curve(path),
                            frame=frame, **options)
 
@@ -1446,6 +1972,7 @@ class SceneBuilder:
         return self._put("instances", id, dict(part=part, **options))
 
     def relation(self, id, kind, **options):
+        """Add a relation and return this builder. inside and keep_clear only validate."""
         return self._put("relations", id, dict(kind=kind, **options))
 
     def reference(self, id, resource, translation=None, rotation_xyzw=None, scale=None, **options):

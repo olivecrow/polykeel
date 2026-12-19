@@ -238,14 +238,20 @@ fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
         return Err(Failure::runtime("CHECK_INCOMPLETE", "No verdict"));
     }
     let code = if report.passed == Some(false) { 3 } else { 0 };
-    if code == 0
+    // A check that found defects is still a completed read-only audit.
+    if (code == 0 || op == "check")
         && let Some(stage) = stage
     {
         out["artifacts"] = json!(stage.publish(&job, &report)?)
     }
     out["passed"] = json!(report.passed);
     out["result"] = report.result;
-    if report.diagnostics.len() > 2 {
+    if report.diagnostics.len() > 2
+        || report
+            .diagnostics
+            .iter()
+            .any(|d| d.get("parts_total").is_some())
+    {
         out["diagnostics_total"] = json!(report.diagnostics.len());
         out["truncated"] = json!(true);
     }

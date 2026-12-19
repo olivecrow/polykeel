@@ -54,6 +54,9 @@ impl TextureBinding {
 
 impl SelectorAst {
     pub fn validate(&self) -> Result {
+        if self.grow.is_some() && self.domain != SelectorDomain::Face {
+            return Err(invalid("grow requires a face selector"));
+        }
         if let Some(ExpectedCount::Range { min, max }) =
             self.guard.as_ref().and_then(|g| g.expected_count.as_ref())
             && min > max
@@ -633,6 +636,33 @@ impl SceneDocument {
             }
             m.validate_syntax()?;
             match m {
+                ModifierDef::TransferSurface { source_part, .. } => {
+                    if id == source_part {
+                        return Err(invalid("transfer_surface requires a different source part"));
+                    }
+                    self.part(source_part)?;
+                    if m.enabled() {
+                        deps.push(format!("/parts/{source_part}"));
+                    }
+                }
+                ModifierDef::ProjectVertices { target_parts, .. } => {
+                    if !target_parts.iter().any(|p| p != id) {
+                        return Err(invalid(
+                            "project_vertices needs a target other than the source",
+                        ));
+                    }
+                    for target in target_parts.iter().filter(|p| *p != id) {
+                        self.part(target)?;
+                        if m.enabled() {
+                            deps.push(format!("/parts/{target}"));
+                        }
+                    }
+                }
+                ModifierDef::BridgeLoops { material, .. }
+                | ModifierDef::Bisect {
+                    cap_material: material,
+                    ..
+                } => self.material(material.as_ref(), &[])?,
                 ModifierDef::FieldBlend { field, .. } => self.input(field, Output::Field, deps)?,
                 ModifierDef::ProjectionCage { region_offsets, .. } => {
                     for r in region_offsets.iter().flatten() {
@@ -834,6 +864,121 @@ impl ModifierDef {
     pub(crate) fn validate_syntax(&self) -> Result {
         use ModifierDef::*;
         match self {
+            TransferSurface { .. }
+            | Cleanup { .. }
+            | LoopCut { .. }
+            | Bend { .. }
+            | Taper { .. }
+            | Twist { .. }
+            | CurveDeform { .. }
+            | ProjectVertices { .. }
+            | BridgeLoops { .. }
+            | Bisect { .. } => {
+                if self.has_modulation() {
+                    return Err(invalid("unsupported mask, binding, preserve or strength"));
+                }
+                if matches!(self, ProjectVertices { .. }) {
+                    if self
+                        .selector()
+                        .is_none_or(|s| s.domain != SelectorDomain::Vertex)
+                    {
+                        return Err(invalid("project_vertices requires a vertex selector"));
+                    }
+                } else if self.selector().is_some() {
+                    return Err(invalid("this modifier takes no selector"));
+                }
+            }
+            _ => {}
+        }
+        match self {
+            TransferSurface {
+                normals: Some(false),
+                materials,
+                uv_channels,
+                ..
+            } if !materials.unwrap_or(false) && uv_channels.is_empty() => {
+                return Err(invalid(
+                    "transfer_surface requires normals, UV channels or materials",
+                ));
+            }
+            Cleanup {
+                repair: Some(false),
+                weld: Some(false),
+                dissolve: Some(false),
+                ..
+            } => return Err(invalid("enable at least one cleanup step")),
+            LoopCut { edge: [a, b], .. } if a == b => {
+                return Err(invalid("loop_cut requires distinct vertex indices"));
+            }
+            Bend {
+                interval: [a, b], ..
+            }
+            | Taper {
+                interval: [a, b], ..
+            }
+            | Twist {
+                interval: [a, b], ..
+            } if !(b - a).is_finite() || b <= a => {
+                return Err(invalid("expected an increasing deformation interval"));
+            }
+            CurveDeform {
+                source: [a, b],
+                path,
+                ..
+            } => {
+                if !(b - a).is_finite() || b <= a {
+                    return Err(invalid("curve_deform needs an increasing source interval"));
+                }
+                if matches!(
+                    path,
+                    CurvePath::CatmullRom {
+                        closed: Some(true),
+                        ..
+                    }
+                ) {
+                    return Err(invalid("curve_deform requires an open path"));
+                }
+            }
+            BridgeLoops {
+                first,
+                second,
+                offset,
+                ..
+            } => {
+                if first.len() != second.len()
+                    || *offset as usize >= second.len()
+                    || first.iter().chain(second).collect::<BTreeSet<_>>().len() != 2 * first.len()
+                {
+                    return Err(invalid(
+                        "bridge_loops requires disjoint equal rings and an in-range offset",
+                    ));
+                }
+            }
+            Bisect {
+                cap: false,
+                cap_material,
+                tag,
+                ..
+            } if cap_material.is_some() || tag.is_some() => {
+                return Err(invalid("cap_material and tag require cap"));
+            }
+            UvProject {
+                check_instance_phase: Some(true),
+                method,
+                space,
+                output,
+                ..
+            } if *output != UvOutput::Authored
+                || !matches!(
+                    (method, space),
+                    (UvMethod::WorldTiled, _)
+                        | (UvMethod::Box | UvMethod::Planar, Some(Space::World))
+                ) =>
+            {
+                return Err(invalid(
+                    "check_instance_phase requires authored world box or planar UVs",
+                ));
+            }
             Fair { strength: None, .. } => return Err(invalid("fair requires strength")),
             EdgeFinish {
                 width: 0.0,

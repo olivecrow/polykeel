@@ -20,7 +20,9 @@ choices! {
         Space, Radius, Falloff, Curve, DistanceMetric, Distance,
         Scope, MaxDisplacement, Width, Segments, WeightedNormals, Breakup, ClampOverlap,
         Profile, Channel, TileSize, Origin, Axis, RotateDeg,
-        Output, FlipU, FlipV
+        Output, FlipU, FlipV, Path, Source, Tolerance, TargetParts, MaxDistance,
+        NormalOffset, KeepOnMiss, First, Second, Reverse, Material, Tag,
+        Point, Normal, Keep, Cap, CapMaterial, Coplanar
     }
     #[derive(Default)]
     ValidationScope { #[default] Affected, All }
@@ -443,6 +445,8 @@ pub enum PatchOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         space: Option<Space>,
         output: UvOutput,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        check_instance_phase: Option<bool>,
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "scene_id": "Bridge",
+  "base_revision": 1,
+  "operation_id": "fail_bridge",
+  "ops": [
+    {
+      "op": "set_modifier_parameter",
+      "part": "shell",
+      "modifier_id": "bridge_loops.1",
+      "path": "reverse",
+      "value": false
+    }
+  ]
+}

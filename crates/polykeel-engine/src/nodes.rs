@@ -85,29 +85,10 @@ pub fn curve(path: &CurvePath) -> k::CurvePath {
             if !closed.unwrap_or(false) && tension.is_none() {
                 return k::CurvePath::CatmullRom(points.clone());
             }
-            let mut p = points.clone();
-            if closed.unwrap_or(false) {
-                p.push(p[0]);
-            }
+            // Preserve the legacy 12 samples per span for sweeps and along_path.
+            let closed = closed.unwrap_or(false);
             let mut out = vec![];
-            let scale = (1. - tension.unwrap_or_default()) / 6.;
-            for (i, w) in p.windows(2).enumerate() {
-                let [a, b] = [w[0], w[1]];
-                let prev = if i > 0 {
-                    p[i - 1]
-                } else if closed.unwrap_or(false) {
-                    p[p.len() - 2]
-                } else {
-                    2. * a - b
-                };
-                let next = p.get(i + 2).copied().unwrap_or_else(|| {
-                    if closed.unwrap_or(false) {
-                        p[1]
-                    } else {
-                        2. * b - a
-                    }
-                });
-                let (u, v) = (a + scale * (b - prev), b - scale * (next - a));
+            for [a, u, v, b] in k::catmull_cubics(points, closed, tension.unwrap_or_default()) {
                 for j in 0..12 {
                     let t = j as f64 / 12.;
                     let s = 1. - t;
@@ -116,7 +97,11 @@ pub fn curve(path: &CurvePath) -> k::CurvePath {
                     );
                 }
             }
-            out.extend(p.last());
+            out.extend(if closed {
+                points.first()
+            } else {
+                points.last()
+            });
             k::CurvePath::Polyline(out)
         }
     }

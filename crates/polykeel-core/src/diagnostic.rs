@@ -30,6 +30,7 @@ pub enum DiagnosticCode {
     CsgInvalidInput,
     CsgBackendFailure,
     ProvenanceIncomplete,
+    SelectorGuardFailed,
     ResourceBudgetExceeded,
     SubdivTransitionUnsupported,
     ModifierCycleDetected,

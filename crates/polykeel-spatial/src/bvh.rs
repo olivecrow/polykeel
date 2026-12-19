@@ -337,6 +337,66 @@ impl MeshBlas {
         best
     }
 
+    /// Closest point in world metres, with weights in the original source
+    /// corner order even under a reflection. For coincident hits prefer the
+    /// matching side of the receiver face, then its interior, then triangle ID.
+    pub fn closest_surface(
+        &self,
+        world: DMat4,
+        p: DVec3,
+        face_normal: DVec3,
+        interior: DVec3,
+        max_distance: f64,
+    ) -> Option<RayHit> {
+        let sign = world.determinant().signum();
+        let mut best: Option<RayHit> = None;
+        let mut rank = (f64::INFINITY, f64::INFINITY, usize::MAX);
+        let mut closest = max_distance;
+        const TIE: f64 = 1e-10;
+        self.tree.visit(
+            max_distance,
+            |bounds| {
+                let b = transform_bounds(bounds, world);
+                Some(p.distance(p.clamp(b.min, b.max)))
+            },
+            |i, limit| {
+                let tri = self.triangle(i).map(|v| world.transform_point3(v));
+                let q = closest_on_triangle(p, tri);
+                let distance = p.distance(q);
+                if !distance.is_finite() || distance > limit {
+                    return limit;
+                }
+                let [a, b, c] = tri;
+                let (u, v, r) = (b - a, c - a, q - a);
+                let n = u.cross(v);
+                let Some(normal) = n.try_normalize().map(|n| n * sign) else {
+                    return limit;
+                };
+                let x = r.cross(v).dot(n) / n.length_squared();
+                let y = u.cross(r).dot(n) / n.length_squared();
+                let weights = DVec3::new(1. - x - y, x, y).clamp(DVec3::ZERO, DVec3::ONE);
+                let score = (
+                    -normal.dot(face_normal),
+                    interior.distance_squared(closest_on_triangle(interior, tri)),
+                    i,
+                );
+                closest = closest.min(distance);
+                if best.is_none_or(|hit| hit.distance > closest + TIE) || score < rank {
+                    rank = score;
+                    best = Some(RayHit {
+                        triangle: i,
+                        distance,
+                        position: q,
+                        normal,
+                        barycentric: weights / weights.element_sum(),
+                    });
+                }
+                (closest + TIE).min(max_distance)
+            },
+        );
+        best
+    }
+
     pub fn closest_point(&self, p: DVec3) -> Option<DVec3> {
         let mut best = None;
         self.tree.visit(

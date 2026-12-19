@@ -59,6 +59,12 @@ fn split(m: &mut PolyMesh, edge: Edge, t: f64) -> Result<()> {
         }
         f.vertices.insert(i + 1, new);
     }
+    split_marks(m, edge, new);
+    Ok(())
+}
+
+pub(crate) fn split_marks(m: &mut PolyMesh, edge: Edge, new: u32) {
+    let (a, b) = edge;
     let children = [edge_key(a, new), edge_key(b, new)];
     if let Some(s) = m.edge_creases.remove(&edge) {
         m.edge_creases.extend(children.map(|e| (e, s)));
@@ -68,7 +74,6 @@ fn split(m: &mut PolyMesh, edge: Edge, t: f64) -> Result<()> {
             set.extend(children);
         }
     }
-    Ok(())
 }
 fn connect(m: &mut PolyMesh, a: u32, b: u32) -> Result<()> {
     let mut candidate = None;

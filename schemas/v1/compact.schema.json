@@ -42,8 +42,22 @@
           "additionalProperties": false
         },
         "where": {"$ref": "#/$defs/Where"},
+        "grow": {"$ref": "#/$defs/FaceGrowth"},
         "guard": {"$ref": "#/$defs/Guard"},
         "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "if": {"required": ["grow"]},
+      "then": {"properties": {"domain": {"const": "face"}}},
+      "additionalProperties": false
+    },
+    "FaceGrowth": {
+      "type": "object",
+      "properties": {
+        "steps": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Omit to flood the connected region."},
+        "max_angle_deg": {"type": "number", "minimum": 0, "maximum": 180},
+        "stop_at_material": {"type": "boolean", "default": false},
+        "stop_at_hard_edge": {"type": "boolean", "default": false},
+        "stop_at_uv_seam": {"type": "boolean", "default": false}
       },
       "additionalProperties": false
     },
@@ -377,7 +391,16 @@
         "axis": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]},
         "rotate_deg": {"type": "number"},
         "space": {"type": "string", "enum": ["local", "world"]},
+        "check_instance_phase": {"type": "boolean", "default": false},
         "output": {"type": "string", "enum": ["authored", "preview"]}
+      },
+      "if": {"required": ["check_instance_phase"], "properties": {"check_instance_phase": {"const": true}}},
+      "then": {
+        "properties": {"output": {"const": "authored"}},
+        "anyOf": [
+          {"properties": {"method": {"const": "world_tiled"}}},
+          {"required": ["space"], "properties": {"method": {"enum": ["box", "planar"]}, "space": {"const": "world"}}}
+        ]
       },
       "additionalProperties": false
     },

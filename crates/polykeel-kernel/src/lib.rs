@@ -12,7 +12,9 @@ use polykeel_mesh::{
 use std::collections::BTreeMap;
 
 mod bevel;
+mod cleanup;
 pub mod curves;
+mod deform;
 mod edit;
 pub mod modifiers_hard;
 pub mod primitives;
@@ -20,12 +22,16 @@ pub mod profile_ops;
 mod qem;
 pub mod smooth_edit;
 mod subdivision;
+mod topology;
 pub mod uv_and_lod;
+pub use cleanup::{CleanupOptions, CleanupStats, cleanup, dissolve_edge};
 pub use curves::*;
+pub use deform::{AxisDeform, deform_axis, project_vertices};
 pub use modifiers_hard::*;
 pub use primitives::*;
 pub use profile_ops::*;
 pub use smooth_edit::*;
+pub use topology::{Bisect, LoopCut, bisect, bridge_loops, loop_cut};
 pub use uv_and_lod::*;
 
 pub type Result<T> = std::result::Result<T, PolykeelError>;

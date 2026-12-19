@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "scene_id": "Bend",
+  "base_revision": 1,
+  "operation_id": "fail_bend",
+  "ops": [
+    {
+      "op": "set_modifier_parameter",
+      "part": "strip",
+      "modifier_id": "curve_deform.1",
+      "path": "source",
+      "value": [
+        1,
+        1
+      ]
+    }
+  ]
+}

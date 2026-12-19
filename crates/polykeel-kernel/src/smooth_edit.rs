@@ -498,6 +498,17 @@ pub fn weld_vertices(
     boundary_only: bool,
     preserve_seams: bool,
 ) -> Result<(PolyMesh, WeldStats)> {
+    let (out, stats, _) = weld_compatible(m, distance, boundary_only, preserve_seams, |_, _| true)?;
+    Ok((out, stats))
+}
+
+pub(crate) fn weld_compatible(
+    m: &PolyMesh,
+    distance: f64,
+    boundary_only: bool,
+    preserve_seams: bool,
+    compatible: impl Fn(u32, u32) -> bool,
+) -> Result<(PolyMesh, WeldStats, Vec<u32>)> {
     let adj = m.adjacency()?;
     let boundary: VertexSet = adj
         .incidence
@@ -531,11 +542,14 @@ pub fn weld_vertices(
         &m.vertices,
         distance,
         |i| (!boundary_only || boundary.contains(&i)) && !protect.contains(&i),
-        |a, b| !preserve_seams || attributes[a as usize] == attributes[b as usize],
+        |a, b| {
+            compatible(a, b)
+                && (!preserve_seams || attributes[a as usize] == attributes[b as usize])
+        },
     )?;
     stats.preserved_seams = if preserve_seams { m.uv_seams.len() } else { 0 };
     if stats.merged_vertices == 0 {
-        return Ok((m.clone(), stats));
+        return Ok((m.clone(), stats, ids));
     }
     editable(m)?;
     let mut out = PolyMesh {
@@ -618,5 +632,5 @@ pub fn weld_vertices(
     {
         return Err(error(Code::NonManifold, "invalid weld fan"));
     }
-    Ok((out, stats))
+    Ok((out, stats, ids))
 }

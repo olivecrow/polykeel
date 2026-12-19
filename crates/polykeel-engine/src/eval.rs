@@ -82,27 +82,50 @@ fn material(doc: &SceneDocument, slot: &MaterialSlotId, base: &Path) -> Result<M
     }
     Ok(mat)
 }
-fn attach(
-    g: &mut k::Generated,
-    id: &PartId,
+struct UvSource {
+    path: PathBuf,
+    part: PartId,
     variant: Variant,
-    uv: &UvAttachments,
-    doc: &SceneDocument,
-    base: &Path,
-) -> Result<()> {
+    geometry: ContentHash,
+    topology: ContentHash,
+}
+
+#[derive(Default)]
+struct UvInputs {
+    digests: Vec<ContentHash>,
+    sources: BTreeMap<String, UvSource>,
+    edited: bool,
+}
+
+fn attach(g: &mut k::Generated, id: &PartId, variant: Variant, uv: &UvInputs) -> Result<()> {
     let tri = k::surface_trimesh(g)?;
     let mut starts = vec![0usize];
     for f in &g.faces {
         starts.push(starts.last().unwrap() + f.vertices.len());
     }
-    for (channel, r) in uv {
-        let path = base.join(&resource(doc, r)?.uri);
+    let geometry = tri.geometry_hash()?;
+    let topology = tri.topology_hash();
+    for (channel, src) in &uv.sources {
+        // A pending attachment is read after the stack. Preserve the original
+        // loader's identity and malformed-map diagnostics for unrelated jobs.
+        if uv.edited
+            && src.part == *id
+            && src.variant == variant
+            && (src.geometry != geometry || src.topology != topology)
+        {
+            return Err(error(
+                DiagnosticCode::UvRebindRequired,
+                format!(
+                    "{channel}: edited mesh differs from external UV source; detach and rebind"
+                ),
+            ));
+        }
         let loaded = io::load_uv_attachment_for_variant(
-            &path,
+            &src.path,
             id,
             variant,
-            tri.geometry_hash()?,
-            tri.topology_hash(),
+            geometry,
+            topology,
             tri.indices.len() * 3,
         )?;
         if loaded.manifest.channel != *channel {
@@ -171,8 +194,9 @@ fn bind(g: &mut k::Generated, id: &PartId, p: &PartDef) -> Result<()> {
     }
     Ok(())
 }
-fn uv_digest(doc: &SceneDocument, base: &Path, uv: &UvAttachments) -> Result<Vec<ContentHash>> {
-    let mut result = vec![];
+fn uv_inputs(doc: &SceneDocument, base: &Path, uv: &UvAttachments) -> Result<UvInputs> {
+    let mut inputs = UvInputs::default();
+    let result = &mut inputs.digests;
     for (channel, id) in uv {
         result.push(digest(&(channel, id))?);
         let res = resource(doc, id)?;
@@ -180,6 +204,16 @@ fn uv_digest(doc: &SceneDocument, base: &Path, uv: &UvAttachments) -> Result<Vec
         let bytes = read(&path)?;
         result.push(checked_hash(&bytes, res)?);
         let manifest: UvAttachment = serde_json::from_slice(&bytes).map_err(invalid)?;
+        inputs.sources.insert(
+            channel.clone(),
+            UvSource {
+                path: path.clone(),
+                part: manifest.part_id,
+                variant: manifest.variant,
+                geometry: manifest.source_geometry_hash,
+                topology: manifest.source_topology_hash,
+            },
+        );
         for f in [
             if let CornerMap::Path(p) = manifest.corner_map {
                 Some(p)
@@ -207,7 +241,7 @@ fn uv_digest(doc: &SceneDocument, base: &Path, uv: &UvAttachments) -> Result<Vec
             result.push(ContentHash::from_bytes(&read(&path.with_file_name(f))?));
         }
     }
-    Ok(result)
+    Ok(inputs)
 }
 
 fn with_context(err: PolykeelError, context: impl std::fmt::Display) -> PolykeelError {
@@ -251,9 +285,35 @@ struct Build<'a> {
     done: BTreeSet<NodeId>,
     parts: BTreeSet<PartId>,
     stages: BTreeSet<ContentHash>,
+    /// Only solve prefixes when placement can move a world edit or its targets.
+    prefix: bool,
+    poses: BTreeMap<PartId, Transform3>,
+    copies: BTreeMap<&'a PartId, Vec<(&'a InstanceId, &'a InstanceDef)>>,
+}
+
+fn world_edit(op: &ModifierDef) -> bool {
+    matches!(
+        op,
+        ModifierDef::ProjectVertices { .. }
+            | ModifierDef::TransferSurface { .. }
+            | ModifierDef::UvProject {
+                method: UvMethod::WorldTiled,
+                output: UvOutput::Authored,
+                ..
+            }
+            | ModifierDef::UvProject {
+                space: Some(Space::World),
+                output: UvOutput::Authored,
+                ..
+            }
+            | ModifierDef::Bisect {
+                space: Space::World,
+                ..
+            }
+    )
 }
 impl Build<'_> {
-    // Depth-first postorder includes the part dependencies of decals and field modifiers.
+    // Depth-first postorder includes target parts as well as node dependencies.
     fn node(&mut self, id: &NodeId) -> Result<()> {
         if self.done.contains(id) {
             return Ok(());
@@ -332,9 +392,18 @@ impl Build<'_> {
         if self.parts.contains(id) {
             return Ok(());
         }
-        let Some(p) = self.settings.part(self.doc, id, &self.doc.parts[id]) else {
+        let Some(mut p) = self.settings.part(self.doc, id, &self.doc.parts[id]) else {
             return Ok(());
         };
+        if self.prefix
+            && let Some(stop) = p.modifiers.iter().position(world_edit)
+        {
+            p.modifiers.truncate(stop);
+            p.material_overrides.clear();
+            if !p.modifiers.iter().any(|op| matches!(op, ModifierDef::UvTransform { channel, .. } if p.uv_attachments.contains_key(channel))) {
+                p.uv_attachments.clear();
+            }
+        }
         self.eval_part(id, p).map_err(|err| match err.modifier {
             Some(m) => with_context(err.cause, format_args!("part '{id}' (modifier '{m}')")),
             None => with_context(err.cause, format_args!("part '{id}'")),
@@ -364,7 +433,7 @@ impl Build<'_> {
         ))?;
         let mut steps = Vec::new();
         let mut pending = !p.uv_attachments.is_empty();
-        let uv = uv_digest(self.doc, self.base, &p.uv_attachments)?;
+        let mut uv = uv_inputs(self.doc, self.base, &p.uv_attachments)?;
         for op in &p.modifiers {
             use ModifierDef as M;
             if let M::UvProject {
@@ -385,27 +454,98 @@ impl Build<'_> {
                 mat.preview_tile_size = tile_size.clone();
                 continue;
             }
-            let field = if let M::FieldBlend { field, .. } = op {
-                self.node(field).map_err(PartError::at(op))?;
-                Some(self.cache.nodes[field].hash)
-            } else {
-                None
+            let dependency = match op {
+                M::Cleanup { .. } => Some(digest(&p.material_overrides.is_empty())?),
+                M::FieldBlend { field, .. } => {
+                    self.node(field).map_err(PartError::at(op))?;
+                    Some(self.cache.nodes[field].hash)
+                }
+                M::TransferSurface {
+                    source_part,
+                    uv_channels,
+                    ..
+                } => {
+                    self.part(source_part).map_err(PartError::at(op))?;
+                    if !self.parts.contains(source_part) {
+                        return Err(PartError::at(op)(invalid(format!(
+                            "inactive transfer source {source_part}"
+                        ))));
+                    }
+                    if let Some(channel) = uv_channels
+                        .iter()
+                        .find(|c| p.uv_attachments.contains_key(*c))
+                    {
+                        return Err(PartError::at(op)(error(
+                            DiagnosticCode::UvRebindRequired,
+                            format!("{channel}: cannot overwrite an attached UV channel"),
+                        )));
+                    }
+                    // Attribute edits may leave geometry_hash unchanged. Hash the
+                    // whole source stack and its resolved pose, including attachments.
+                    let (source_hash, source) = &self.cache.parts[source_part];
+                    let pose = self
+                        .poses
+                        .get(source_part)
+                        .copied()
+                        .unwrap_or(source.placed.transform);
+                    Some(digest(&(source_hash, pose))?)
+                }
+                M::ProjectVertices { target_parts, .. } => {
+                    let mut targets = Vec::new();
+                    for target in target_parts.iter().filter(|t| *t != id) {
+                        self.part(target).map_err(PartError::at(op))?;
+                        if !self.parts.contains(target) {
+                            return Err(PartError::at(op)(invalid(format!(
+                                "inactive projection target {target}"
+                            ))));
+                        }
+                        let part = &self.cache.parts[target].1;
+                        let pose = self
+                            .poses
+                            .get(target)
+                            .copied()
+                            .unwrap_or(part.placed.transform);
+                        targets.push((part.geometry_hash, pose));
+                    }
+                    Some(digest(&targets)?)
+                }
+                _ => None,
             };
             let world = modifiers::uses_world_space(op);
+            let transform = if world_edit(op) {
+                self.poses.get(id).copied().unwrap_or(p.transform)
+            } else {
+                p.transform
+            };
             let attach = pending
                 && matches!(op,M::UvTransform{channel,..} if p.uv_attachments.contains_key(channel));
             if attach {
                 pending = false;
+            } else if pending
+                && matches!(
+                    op,
+                    M::Bisect { .. }
+                        | M::Cleanup { .. }
+                        | M::LoopCut { .. }
+                        | M::BridgeLoops { .. }
+                        | M::Bend { .. }
+                        | M::Twist { .. }
+                        | M::Taper { .. }
+                        | M::CurveDeform { .. }
+                        | M::ProjectVertices { .. }
+                )
+            {
+                uv.edited = true;
             }
             hash = digest(&(
                 hash,
                 op,
-                field,
-                world.then_some(p.transform),
-                attach.then_some(&uv),
+                dependency,
+                world.then_some(transform),
+                attach.then_some(&uv.digests),
                 matches!(op, M::Subdivide { .. }).then_some(profile),
             ))?;
-            steps.push((hash, op, attach));
+            steps.push((hash, op, attach, transform));
             self.stages.insert(hash);
         }
         let world_material = p
@@ -416,7 +556,7 @@ impl Build<'_> {
             hash,
             &p.material_overrides,
             world_material.then_some(p.transform),
-            &uv,
+            &uv.digests,
         ))?;
         let hit = self.cache.parts.get(id).filter(|(prev, _)| *prev == hash);
         let mut part = if let Some((_, old)) = hit {
@@ -429,9 +569,9 @@ impl Build<'_> {
             let mut start = 0;
             // Resume from the deepest available prefix. Disabled steps never
             // allocate, mutate a corner, or contribute to the content key.
-            for (i, (h, _, _)) in steps.iter().enumerate().rev() {
+            for (i, (h, _, _, _)) in steps.iter().enumerate().rev() {
                 if let Some(stage) = self.cache.stages.get(h) {
-                    g = stage.clone();
+                    g = stage.mesh.clone();
                     start = i + 1;
                     break;
                 }
@@ -464,43 +604,36 @@ impl Build<'_> {
                     }
                 }
             }
-            for (h, op, attach_now) in steps.into_iter().skip(start) {
+            for (h, op, attach_now, transform) in steps.iter().copied().skip(start) {
                 if attach_now {
-                    attach(
-                        Arc::make_mut(&mut g),
-                        id,
-                        variant,
-                        &p.uv_attachments,
-                        self.doc,
-                        self.base,
-                    )
-                    .map_err(PartError::at(op))?;
+                    attach(Arc::make_mut(&mut g), id, variant, &uv).map_err(PartError::at(op))?;
                 }
                 let stack = modifiers::Stack {
                     id,
                     part: &p,
+                    transform,
+                    poses: &self.poses,
                     source: &self.doc.nodes[&p.geometry],
                     revision: self.inputs.revision,
                     profile,
                     cache: self.cache,
                 };
-                stack
+                let report = stack
                     .apply(Arc::make_mut(&mut g), op, self.summary)
                     .map_err(PartError::at(op))?;
                 if modifiers::changes_geometry(op) {
                     self.summary.recomputed_geometry += 1;
                 }
-                self.cache.stages.insert(h, g.clone());
+                self.cache.stages.insert(
+                    h,
+                    cache::CachedStage {
+                        mesh: g.clone(),
+                        report,
+                    },
+                );
             }
             if pending {
-                attach(
-                    Arc::make_mut(&mut g),
-                    id,
-                    variant,
-                    &p.uv_attachments,
-                    self.doc,
-                    self.base,
-                )?;
+                attach(Arc::make_mut(&mut g), id, variant, &uv)?;
             }
             for o in &p.material_overrides {
                 let ids = selector::Context {
@@ -585,6 +718,34 @@ impl Build<'_> {
                 uv_status,
             }
         };
+        if let Some(copies) = self.copies.get(id) {
+            modifiers::check_tile_instances(
+                id,
+                copies,
+                steps.iter().filter_map(|(h, op, _, pose)| {
+                    self.cache
+                        .stages
+                        .get(h)
+                        .map(|stage| (*op, &stage.mesh.mesh, *pose))
+                }),
+            )?;
+        }
+        // Replay measurements for cached prefixes, in stack order.
+        for (h, op, _, _) in steps {
+            match self.cache.stages.get(&h).and_then(|stage| stage.report) {
+                Some(cache::StageReport::Projection(counts)) => {
+                    let total = self.summary.projection.get_or_insert_default();
+                    total.projected += counts.projected;
+                    total.kept_on_miss += counts.kept_on_miss;
+                }
+                Some(cache::StageReport::Edit(effect)) => self.summary.edits.push(EditReport {
+                    part: id.clone(),
+                    modifier: op.id().clone(),
+                    effect,
+                }),
+                None => {}
+            }
+        }
         part.tier = p.detail_tier.unwrap_or(DetailTier::Detailed);
         part.placed.detail_tier = name(part.tier);
         part.placed.variant = name(variant);
@@ -623,6 +784,9 @@ impl Inputs {
             done: BTreeSet::new(),
             parts: BTreeSet::new(),
             stages: BTreeSet::new(),
+            poses: BTreeMap::new(),
+            copies: BTreeMap::new(),
+            prefix: false,
         };
         let world = build.world(&mut refs)?;
         for p in world.parts.values() {
@@ -634,9 +798,109 @@ impl Inputs {
     }
 }
 impl Build<'_> {
-    fn world(&mut self, stack: &mut Vec<PathBuf>) -> Result<WorldAssembly> {
+    fn resolve_edit_poses(&mut self) -> Result<()> {
+        let moving = self
+            .doc
+            .relations
+            .values()
+            .filter_map(placement::moved_part)
+            .collect::<BTreeSet<_>>();
+        if moving.is_empty() {
+            return Ok(());
+        }
+        let mut affected = BTreeSet::new();
+        let mut projections = vec![];
+        for (id, p) in &self.doc.parts {
+            if !p
+                .modifiers
+                .iter()
+                .chain(
+                    p.variants
+                        .values()
+                        .flat_map(|v| v.modifiers.iter().flatten()),
+                )
+                .any(world_edit)
+            {
+                continue;
+            }
+            let Some(p) = self.settings.part(self.doc, id, p) else {
+                continue;
+            };
+            for op in p.modifiers.iter().filter(|op| world_edit(op)) {
+                affected.insert(id.clone());
+                if let ModifierDef::TransferSurface { source_part, .. } = op {
+                    affected.insert(source_part.clone());
+                    projections.push((key(id), key(source_part)));
+                }
+                if let ModifierDef::ProjectVertices { target_parts, .. } = op {
+                    for target in target_parts.iter().filter(|t| *t != id) {
+                        affected.insert(target.clone());
+                        projections.push((key(id), key(target)));
+                    }
+                }
+            }
+        }
+        affected.retain(|id| moving.contains(id));
+        if affected.is_empty() {
+            return Ok(());
+        }
+        // Placement may need mesh bounds or anchors. Solve against private stack
+        // prefixes and keep only the transforms needed by world-space edits.
+        let mut preliminary = Build {
+            doc: self.doc,
+            base: self.base,
+            inputs: self.inputs,
+            cache: &mut self.cache.clone(),
+            summary: &mut EvalSummary::default(),
+            settings: self.settings,
+            done: BTreeSet::new(),
+            parts: BTreeSet::new(),
+            stages: BTreeSet::new(),
+            poses: BTreeMap::new(),
+            copies: BTreeMap::new(),
+            prefix: true,
+        }
+        .assemble()?;
+        // Include projection links in the solved placement graph. The IR has
+        // already rejected cycles involving only geometry and projection nodes.
+        let children = &mut preliminary.scene.relations.dependents;
+        for (source, target) in projections {
+            let mut todo = vec![source.clone()];
+            let mut seen = BTreeSet::new();
+            while let Some(p) = todo.pop() {
+                if p == target {
+                    return Err(error(
+                        DiagnosticCode::ModifierCycleDetected,
+                        format!(
+                            "projection and placement cycle: {} -> {}",
+                            source.part_id, target.part_id
+                        ),
+                    ));
+                }
+                if seen.insert(p.clone()) {
+                    todo.extend(children.get(&p).into_iter().flatten().cloned());
+                }
+            }
+            children.entry(target).or_default().insert(source);
+        }
+        for id in affected {
+            self.poses
+                .insert(id.clone(), preliminary.part(id.as_str())?.placed.transform);
+        }
+        Ok(())
+    }
+
+    fn assemble(&mut self) -> Result<WorldAssembly> {
         let doc = self.doc;
         let mut world = WorldAssembly::default();
+        if !self.prefix {
+            for (id, instance) in &doc.instances {
+                self.copies
+                    .entry(&instance.part)
+                    .or_default()
+                    .push((id, instance));
+            }
+        }
         for id in doc.parts.keys() {
             self.part(id)?;
         }
@@ -689,7 +953,23 @@ impl Build<'_> {
             }
             world.parts.insert(format!("{}/{id}", instance.part), p);
         }
-        placement::solve(doc, &mut world)?;
+        placement::solve(doc, &mut world, !self.prefix)?;
+        Ok(world)
+    }
+
+    fn world(&mut self, stack: &mut Vec<PathBuf>) -> Result<WorldAssembly> {
+        let doc = self.doc;
+        self.resolve_edit_poses()?;
+        let mut world = self.assemble()?;
+        for (id, pose) in &self.poses {
+            let placed = &world.part(id.as_str())?.placed;
+            if !placed.matrix().abs_diff_eq(pose.matrix()?, 1e-9) {
+                return Err(error(
+                    DiagnosticCode::ModifierCycleDetected,
+                    format!("world edit changes placement of {id}; use an explicit transform"),
+                ));
+            }
+        }
         let mut used = BTreeSet::new();
         let mut supports = vec![];
         for (id, r) in &doc.references {
@@ -740,6 +1020,9 @@ impl Build<'_> {
                 done: BTreeSet::new(),
                 parts: BTreeSet::new(),
                 stages: BTreeSet::new(),
+                poses: BTreeMap::new(),
+                copies: BTreeMap::new(),
+                prefix: false,
             }
             .world(stack)?;
             self.cache.refs.insert(hash, (child, Arc::new(cache)));

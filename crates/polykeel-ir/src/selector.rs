@@ -24,9 +24,31 @@ pub struct SelectorAst {
     #[serde(rename = "where")]
     pub predicate: SelectorExpr,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub grow: Option<FaceGrowth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub guard: Option<SelectorGuard>,
     #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     pub extensions: Extensions,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct FaceGrowth {
+    /// No bound floods the edge-connected region. Zero retains just the seeds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "wire::opt_angle",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_angle_deg: Option<f64>,
+    #[serde(default)]
+    pub stop_at_material: bool,
+    #[serde(default)]
+    pub stop_at_hard_edge: bool,
+    #[serde(default)]
+    pub stop_at_uv_seam: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]

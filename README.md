@@ -2,7 +2,7 @@
 
 **v0.1.0-beta.1** · Headless Rust modeler · JSON CLI & Python · MIT
 
-[Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
+[Operation index](docs/operations.md) | [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
 
 Describe a model in JSON, change one part, check the geometry and export a GLB or OBJ. An agent can work by part ID and read the results without opening an editor. The same scene drives the model, inspection images and geometry handoff.
 
@@ -35,6 +35,18 @@ polykeel capture examples/desk-lamp/scene.json base,arm,shade iso_fr --size 512x
 ```
 
 Read `paths` in the result. Change `--mode` to `wireframe` or `part_id` for the other views. These previews used Vulkan on an RTX 3070. Discovery and the basic modeling commands run without a viewer.
+
+## Model a world asset
+
+Use a [source build](#build-the-lamp) for the following Python recipes. Check `features` and `session.only` in `polykeel describe --json` before using an older binary. The v1 jobs are still `build`, `check`, `patch`, `inspect` and `compile`.
+
+| Example | Result |
+| --- | --- |
+| [Path fence](examples/path-fence/README.md) | Sample an uneven path by distance and place shared posts. |
+| [Mesh edits](examples/mesh-edits/README.md) | Bend a strip, project a ribbon, grow a selection, bridge rings or cap a cut. |
+| [Tiled wall](examples/tiled-wall/README.md) | Map a 1 m repeat across 3 m and 6 m panels directly on LOD0. |
+| [World details](examples/world-details/README.md) | Shape a bracket, column and fin, scatter studs, cut a ring, clean trim and transfer corner attributes. |
+| [Final GLB check](examples/file-check/README.md) | Inspect stored geometry and test a placement budget on four bollards. |
 
 ## Try a change
 

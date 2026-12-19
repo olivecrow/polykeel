@@ -397,6 +397,14 @@ impl Session {
             artifacts: vec![],
             extensions: Extensions::new(),
         };
+        if !summary.edits.is_empty() {
+            result
+                .extensions
+                .insert("edits".into(), json!(summary.edits));
+        }
+        if let Some(counts) = summary.projection {
+            result.extensions.insert("projection".into(), json!(counts));
+        }
         if let Some(v) = &req.validate {
             let mut validation = v.clone();
             if validation.scope == ValidationScope::Affected {

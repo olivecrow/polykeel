@@ -1,7 +1,7 @@
 use super::*;
 use SelectorDomain as Domain;
 use k::Generated;
-use polykeel_mesh::{CornerAttr, PolyFace};
+use polykeel_mesh::PolyFace;
 use selector::{Context, edges, vertices};
 fn fall_curve(c: FalloffCurve) -> k::Falloff {
     match c {
@@ -163,22 +163,135 @@ pub fn cage(
 fn axis(axis: &Option<ProjectionAxis>) -> DVec3 {
     match axis {
         Some(ProjectionAxis::Direction(v)) => *v,
-        Some(ProjectionAxis::Axis(a)) => match a {
-            Axis::PosX => DVec3::X,
-            Axis::NegX => -DVec3::X,
-            Axis::PosY => DVec3::Y,
-            Axis::NegY => -DVec3::Y,
-            Axis::PosZ => DVec3::Z,
-            Axis::NegZ => -DVec3::Z,
-        },
+        Some(ProjectionAxis::Axis(a)) => placement::axis_vector(*a),
         None => DVec3::Y,
     }
 }
+/// A common phase is only meaningful for the last author of a channel.
+/// Use the projected mesh, even if later edits change which face axes occur.
+pub fn check_tile_instances<'a>(
+    id: &PartId,
+    copies: &[(&InstanceId, &InstanceDef)],
+    steps: impl Iterator<Item = (&'a ModifierDef, &'a PolyMesh, Transform3)>,
+) -> Result<()> {
+    use ModifierDef::*;
+    struct Mapping {
+        pose: Transform3,
+        gradients: Vec<[DVec3; 2]>,
+        selective: bool,
+    }
+    let mut channels = BTreeMap::<&str, Mapping>::new();
+    for (op, mesh, pose) in steps {
+        match op {
+            UvProject {
+                channel,
+                method,
+                tile_size: size,
+                axis: a,
+                rotate_deg,
+                check_instance_phase,
+                ..
+            } => {
+                channels.remove(channel.as_str());
+                if *check_instance_phase == Some(true) {
+                    let gradients = k::tile_gradients(
+                        mesh,
+                        pose.matrix()?,
+                        (*method == UvMethod::Planar).then(|| axis(a)),
+                        tile_size(size.as_ref()),
+                        rotate_deg.unwrap_or_default(),
+                    )?;
+                    channels.insert(
+                        channel,
+                        Mapping {
+                            pose,
+                            gradients,
+                            selective: false,
+                        },
+                    );
+                }
+            }
+            TransferSurface { uv_channels, .. } => {
+                for c in uv_channels {
+                    channels.remove(c.as_str());
+                }
+            }
+            UvTransform {
+                channel,
+                scale,
+                rotate_deg,
+                flip_u,
+                flip_v,
+                ..
+            } => {
+                let Some(mapping) = channels.get_mut(channel.as_str()) else {
+                    continue;
+                };
+                let mut scale = scale.unwrap_or(DVec2::ONE);
+                if flip_u.unwrap_or(false) {
+                    scale.x *= -1.;
+                }
+                if flip_v.unwrap_or(false) {
+                    scale.y *= -1.;
+                }
+                let angle = rotate_deg.unwrap_or_default();
+                // Offset and pivot cancel between copies. A face-specific
+                // linear map has no single phase test for the whole channel.
+                if scale == DVec2::ONE && angle == 0. {
+                    continue;
+                }
+                mapping.selective |= op.selector().is_some();
+                let (s, c) = angle.to_radians().sin_cos();
+                for pair in &mut mapping.gradients {
+                    let u = pair[0] * scale.x;
+                    let v = pair[1] * scale.y;
+                    *pair = [c * u - s * v, s * u + c * v];
+                }
+            }
+            _ => {}
+        }
+    }
+    for (channel, mapping) in channels {
+        let base = mapping.pose.matrix()?;
+        for (name, instance) in copies {
+            let matrix = instance.transform.matrix()?;
+            let delta = instance.transform.translation - mapping.pose.translation;
+            let incompatible = [DVec3::X, DVec3::Y, DVec3::Z].into_iter().any(|d| {
+                !matrix
+                    .transform_vector3(d)
+                    .abs_diff_eq(base.transform_vector3(d), 1e-10)
+            });
+            let problem = if mapping.selective && delta != DVec3::ZERO {
+                Some("face-specific UV scale, flip or rotation")
+            } else if incompatible
+                || mapping.gradients.iter().flatten().any(|g| {
+                    let d = g.dot(delta);
+                    !d.is_finite() || (d - d.round()).abs() > 1e-4
+                })
+            {
+                Some("incompatible world tile phase or axes")
+            } else {
+                None
+            };
+            if let Some(reason) = problem {
+                return Err(error(
+                    DiagnosticCode::UvMappingAmbiguous,
+                    format!(
+                        "part '{id}', instance '{name}', {channel}: {reason}. Use whole tile shifts, local UVs or a separate part."
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn changes_geometry(op: &ModifierDef) -> bool {
     use ModifierDef::*;
     !matches!(
         op,
         SmoothShading { .. }
+            | TransferSurface { .. }
             | EdgeFinish { width: 0., .. }
             | Crease { .. }
             | UvSeam { .. }
@@ -197,6 +310,12 @@ pub fn uses_world_space(op: &ModifierDef) -> bool {
         return true;
     }
     let mask = match op {
+        ProjectVertices { .. }
+        | TransferSurface { .. }
+        | Bisect {
+            space: Space::World,
+            ..
+        } => return true,
         UvProject {
             method: UvMethod::WorldTiled,
             ..
@@ -255,6 +374,8 @@ pub fn uses_world_space(op: &ModifierDef) -> bool {
 pub struct Stack<'a> {
     pub id: &'a PartId,
     pub part: &'a PartDef,
+    pub transform: Transform3,
+    pub poses: &'a BTreeMap<PartId, Transform3>,
     pub source: &'a NodeOp,
     pub revision: Revision,
     pub profile: CheckpointProfile,
@@ -268,7 +389,7 @@ impl Stack<'_> {
             tags: &self.part.tags,
             m,
         }
-        .local(s, self.part.transform)
+        .local(s, self.transform)
     }
     fn target(&self, m: &Generated, target: &EditTarget) -> Result<(Domain, Vec<u32>)> {
         match target {
@@ -376,7 +497,7 @@ impl Stack<'_> {
             DissolveEdge { target, .. } => {
                 let es = edges(m)?;
                 for i in ids(target, Domain::Edge)? {
-                    dissolve(m, es[i as usize])?;
+                    k::dissolve_edge(m, es[i as usize])?;
                 }
                 return Ok(());
             }
@@ -452,7 +573,7 @@ impl Stack<'_> {
         m: &mut Generated,
         op: &ModifierDef,
         summary: &mut EvalSummary,
-    ) -> Result<()> {
+    ) -> Result<Option<cache::StageReport>> {
         use ModifierDef as M;
         let selection = op
             .selector()
@@ -692,7 +813,7 @@ impl Stack<'_> {
                         }
                     }
                     *m = next;
-                    return Ok(());
+                    return Ok(None);
                 }
                 let locked = locks(preserve)?;
                 let weights = mask(s)?.map(|s| s.weights(m)).transpose()?;
@@ -724,6 +845,216 @@ impl Stack<'_> {
                         * weights.as_ref().map_or(1., |w| w[i])
                         * strength.unwrap_or(1.);
                 }
+            }
+            M::Bend {
+                axis,
+                pivot,
+                interval,
+                ..
+            }
+            | M::Taper {
+                axis,
+                pivot,
+                interval,
+                ..
+            }
+            | M::Twist {
+                axis,
+                pivot,
+                interval,
+                ..
+            } => {
+                let mode = match op {
+                    M::Bend {
+                        angle_deg, toward, ..
+                    } => k::AxisDeform::Bend {
+                        angle_deg: *angle_deg,
+                        toward: placement::axis_vector(*toward),
+                    },
+                    M::Twist { angle_deg, .. } => k::AxisDeform::Twist {
+                        angle_deg: *angle_deg,
+                    },
+                    M::Taper { end_scale, .. } => k::AxisDeform::Taper {
+                        end_scale: *end_scale,
+                    },
+                    _ => unreachable!(),
+                };
+                m.mesh = k::deform_axis(m, placement::axis_vector(*axis), *pivot, *interval, mode)?;
+            }
+            M::CurveDeform {
+                path,
+                axis,
+                source,
+                tolerance,
+                ..
+            } => {
+                let (curve, _, tension) = placement::distance_curve(path.clone(), Some(false))?;
+                m.mesh = curve.deform(
+                    m,
+                    placement::axis_vector(*axis),
+                    *source,
+                    tension,
+                    tolerance.unwrap_or(0.0005),
+                )?;
+            }
+            M::ProjectVertices {
+                target_parts,
+                direction,
+                max_distance,
+                normal_offset,
+                keep_on_miss,
+                ..
+            } => {
+                let Some((Domain::Vertex, ids)) = selection else {
+                    return Err(invalid("project_vertices requires a vertex selector"));
+                };
+                let mut targets = Vec::new();
+                for id in target_parts.iter().filter(|id| *id != self.id) {
+                    let mut target = self.cache.parts[id].1.placed.clone();
+                    if let Some(&pose) = self.poses.get(id) {
+                        target.set_transform(pose)?;
+                    }
+                    targets.push(target);
+                }
+                let tlas = spatial::WorldTlas::build(&targets)?;
+                let (mesh, kept_on_miss) = k::project_vertices(
+                    m,
+                    &ids,
+                    self.transform,
+                    *normal_offset,
+                    *keep_on_miss,
+                    |origin| {
+                        tlas.raycast_filtered(origin, *direction, *max_distance, |key| {
+                            &key.part_id != self.id
+                        })
+                        .map(|h| (h.hit.position, h.hit.normal))
+                    },
+                )?;
+                m.mesh = mesh;
+                return Ok(Some(cache::StageReport::Projection(ProjectionCounts {
+                    projected: ids.len() - kept_on_miss,
+                    kept_on_miss,
+                })));
+            }
+            M::TransferSurface {
+                source_part,
+                max_distance,
+                normals,
+                uv_channels,
+                materials,
+                ..
+            } => {
+                let mut source = self.cache.parts[source_part].1.placed.clone();
+                if let Some(&pose) = self.poses.get(source_part) {
+                    source.set_transform(pose)?;
+                }
+                let report = transfer::apply(
+                    &mut m.mesh,
+                    self.transform,
+                    &source,
+                    transfer::Options {
+                        max_distance: *max_distance,
+                        normals: normals.unwrap_or(true),
+                        channels: uv_channels,
+                        materials: materials.unwrap_or(false),
+                    },
+                )?;
+                return Ok(Some(cache::StageReport::Edit(report)));
+            }
+            M::Cleanup {
+                repair,
+                weld,
+                dissolve,
+                ..
+            } => {
+                let (clean, stats) = k::cleanup(
+                    m,
+                    k::CleanupOptions {
+                        weld: weld.unwrap_or(true),
+                        repair: repair.unwrap_or(true),
+                        dissolve: dissolve.unwrap_or(true),
+                        preserve_face_ids: !self.part.material_overrides.is_empty(),
+                    },
+                )?;
+                *m = clean;
+                return Ok(Some(cache::StageReport::Edit(EditEffect::Cleanup {
+                    welded_vertices: stats.welded_vertices,
+                    dissolved_edges: stats.dissolved_edges,
+                    removed_faces: stats.removed_faces,
+                    removed_unused: stats.removed_unused,
+                })));
+            }
+            M::LoopCut {
+                edge: [a, b],
+                t,
+                allow_boundary,
+                ..
+            } => {
+                let cut = k::loop_cut(
+                    m,
+                    (*a, *b),
+                    t.unwrap_or(0.5),
+                    allow_boundary.unwrap_or(false),
+                )?;
+                m.mesh = cut.mesh;
+                return Ok(Some(cache::StageReport::Edit(EditEffect::LoopCut {
+                    closed: cut.closed,
+                    split_faces: cut.split_faces,
+                    added_vertices: cut.added_vertices,
+                })));
+            }
+            M::BridgeLoops {
+                first,
+                second,
+                offset,
+                reverse,
+                material,
+                tag,
+                ..
+            } => {
+                *m = k::bridge_loops(
+                    m,
+                    first,
+                    second,
+                    *offset as usize,
+                    *reverse,
+                    material.as_ref(),
+                    tag.as_deref(),
+                )?;
+            }
+            M::Bisect {
+                point,
+                normal,
+                space,
+                keep,
+                cap,
+                cap_material,
+                coplanar,
+                tag,
+                ..
+            } => {
+                let (point, normal) = if *space == Space::World {
+                    // A world plane is a covector. Pull it back with M^T, even under nonuniform scale.
+                    let world = self.transform.matrix()?;
+                    (
+                        world.inverse().transform_point3(*point),
+                        world.transpose().transform_vector3(*normal),
+                    )
+                } else {
+                    (*point, *normal)
+                };
+                *m = k::bisect(
+                    m,
+                    k::Bisect {
+                        point,
+                        normal,
+                        keep_positive: *keep == KeepSide::Positive,
+                        keep_coplanar: *coplanar != Some(CoplanarPolicy::Discard),
+                        cap: *cap,
+                        cap_material: cap_material.as_ref(),
+                        tag: tag.as_deref(),
+                    },
+                )?;
             }
             M::MeshEdit { edits, .. } => {
                 for e in edits {
@@ -901,10 +1232,10 @@ impl Stack<'_> {
                 ..
             } => {
                 if *output == UvOutput::Preview {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let world = (*space == Some(Space::World) || *method == UvMethod::WorldTiled)
-                    .then(|| self.part.transform.matrix())
+                    .then(|| self.transform.matrix())
                     .transpose()?;
                 let method = match method {
                     UvMethod::Box => k::UvMethod::Box,
@@ -959,35 +1290,6 @@ impl Stack<'_> {
                 )?;
             }
         }
-        Ok(())
+        Ok(None)
     }
-}
-fn dissolve(m: &mut PolyMesh, e: Edge) -> Result<()> {
-    let adj = m.adjacency()?;
-    let [a, b] = adj.incidence.get(&e).map(Vec::as_slice).unwrap_or_default() else {
-        return Err(invalid("dissolve requires two faces"));
-    };
-    let (a, b) = (&adj.half_edges[*a], &adj.half_edges[*b]);
-    let mut merged = m.faces[a.face].clone();
-    merged.vertices.clear();
-    merged.corners.clear();
-    for h in [a, b] {
-        let f = &m.faces[h.face];
-        for j in 1..f.vertices.len() {
-            let i = (h.corner + j) % f.vertices.len();
-            merged.vertices.push(f.vertices[i]);
-            merged.corners.push(
-                f.corners
-                    .get(i)
-                    .cloned()
-                    .unwrap_or_else(CornerAttr::default),
-            );
-        }
-    }
-    m.faces[a.face] = merged;
-    m.faces.remove(b.face);
-    m.hard_edges.remove(&e);
-    m.edge_creases.remove(&e);
-    m.uv_seams.remove(&e);
-    Ok(())
 }

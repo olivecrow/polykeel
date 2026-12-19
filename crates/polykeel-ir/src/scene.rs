@@ -1,4 +1,4 @@
-//! Scene declarations. Only part geometry and explicit node inputs create mesh dependencies.
+//! Scene declarations. Geometry, node inputs and projection targets form a dependency graph.
 use crate::{Extensions, selector::*, wire};
 use polykeel_core::*;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,8 @@ choices! {
     FairMethod { Taubin, Laplacian }
     BlendMode { SmoothUnion, SmoothDifference }
     WeldScope { Boundary, Selected, Part }
+    KeepSide { Positive, Negative }
+    CoplanarPolicy { Keep, Discard }
     UvMethod { Planar, Box, Cylindrical, Spherical, WorldTiled }
     UvOutput { Authored, Preview }
 }
@@ -1659,6 +1661,10 @@ macro_rules! modifiers {
             pub fn enabled(&self) -> bool {
                 match self { $(Self::$kind { enabled, .. } => *enabled),* }
             }
+            pub(crate) fn has_modulation(&self) -> bool {
+                match self { $(Self::$kind { mask,binding,preserve,strength,.. } =>
+                    mask.is_some() || binding.is_some() || preserve.is_some() || strength.is_some()),* }
+            }
             pub fn selector(&self) -> Option<&SelectorAst> {
                 match self { $(Self::$kind { selector, .. } => selector.as_deref()),* }
             }
@@ -1714,6 +1720,100 @@ modifiers! {
         mode: BlendMode,
         #[serde(deserialize_with = "wire::positive")]
         k: f64,
+    }
+    Bend {
+        axis: Axis,
+        pivot: DVec3,
+        interval: [f64; 2],
+        toward: Axis,
+        angle_deg: f64,
+    }
+    Taper {
+        axis: Axis,
+        pivot: DVec3,
+        interval: [f64; 2],
+        #[serde(deserialize_with = "wire::positive")]
+        end_scale: f64,
+    }
+    Twist {
+        axis: Axis,
+        pivot: DVec3,
+        interval: [f64; 2],
+        angle_deg: f64,
+    }
+    CurveDeform {
+        path: CurvePath,
+        axis: Axis,
+        source: [f64; 2],
+        #[serde(default, deserialize_with = "wire::opt_positive", skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f64>,
+    }
+    ProjectVertices {
+        #[serde(deserialize_with = "wire::nonempty_set")]
+        target_parts: Vec<PartId>,
+        #[serde(deserialize_with = "wire::direction")]
+        direction: DVec3,
+        #[serde(deserialize_with = "wire::positive")]
+        max_distance: f64,
+        #[serde(default)]
+        normal_offset: f64,
+        #[serde(default)]
+        keep_on_miss: bool,
+    }
+    TransferSurface {
+        source_part: PartId,
+        #[serde(deserialize_with = "wire::positive")]
+        max_distance: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        normals: Option<bool>,
+        #[serde(default, deserialize_with = "wire::names", skip_serializing_if = "Vec::is_empty")]
+        uv_channels: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        materials: Option<bool>,
+    }
+    Cleanup {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        repair: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        weld: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dissolve: Option<bool>,
+    }
+    LoopCut {
+        edge: [u32;2],
+        #[serde(default, deserialize_with = "wire::opt_fraction", skip_serializing_if = "Option::is_none")]
+        t: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allow_boundary: Option<bool>,
+    }
+    BridgeLoops {
+        #[serde(deserialize_with = "wire::min_items::<_, _, 3>")]
+        first: Vec<u32>,
+        #[serde(deserialize_with = "wire::min_items::<_, _, 3>")]
+        second: Vec<u32>,
+        #[serde(default)]
+        offset: u32,
+        #[serde(default)]
+        reverse: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialSlotId>,
+        #[serde(default, deserialize_with = "wire::opt_text", skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+    }
+    Bisect {
+        space: Space,
+        point: DVec3,
+        #[serde(deserialize_with = "wire::direction")]
+        normal: DVec3,
+        keep: KeepSide,
+        #[serde(default)]
+        cap: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cap_material: Option<MaterialSlotId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        coplanar: Option<CoplanarPolicy>,
+        #[serde(default, deserialize_with = "wire::opt_text", skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
     }
     MeshEdit {
         #[serde(deserialize_with = "wire::min_items::<_, _, 1>")]
@@ -1783,6 +1883,8 @@ modifiers! {
         #[serde(skip_serializing_if = "Option::is_none")]
         space: Option<Space>,
         output: UvOutput,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        check_instance_phase: Option<bool>,
     }
     UvTransform {
         #[serde(deserialize_with = "wire::id")]

@@ -2,16 +2,18 @@
 
 Use the executable for bounded work. Select a warm session when many operations share a scene. The working directory for these examples is the repository or local binary package root. See [getting started](../README.md#build-the-lamp) for the executable path.
 
+Choose [modeling operations](operations.md) by intent. Only the job names below go after the executable in Keel v1.
+
 ## Compact JSON jobs
 
 Start with the [short agent guide](../AGENT.md). Run `polykeel <op> --request job.json --json`. Use `-` for one UTF-8 document on stdin followed by EOF. Paths resolve from the job file or the working directory for stdin. Nested files own their paths. Inspect `polykeel describe <op> --schema --json` only when needed.
 
-Every job needs `inputs.scene`. Use a new `output_dir` for writes. Follow paths in `artifacts` relative to that directory. The complete list is in `keel_result.json`. If a process ends without a valid reply, check the manifest before retrying.
+Supply `inputs.scene` for scene jobs. The [file check](../examples/file-check/README.md) accepts `inputs.glb` alone or with a scene. Use a new `output_dir` for writes. Follow paths in `artifacts` relative to that directory. The complete list is in `keel_result.json`. If a process ends without a valid reply, check the manifest before retrying.
 
 | Operation | Call details |
 | --- | --- |
 | `build` | Use `params:{}` for part, vertex and triangle counts. |
-| `check` | Omit `checks` for all scene checks. An affected scope still evaluates the full scene in a new process. No checks returns `CHECK_INCOMPLETE`. Use the native check below for detailed face data. |
+| `check` | Omit `checks` for all declared checks. A new process evaluates the full scene. A scene alone with no checks returns `CHECK_INCOMPLETE`. With a GLB, file checks always run. Add `output_dir` to keep the full audit even on exit 3. |
 | `inspect` | Use `params:{"target":"shade","direction":"iso_fr"}` for a lamp preview. A renderer is required. |
 | `compile` | Choose `format` and `base_name`. Add `uv_handoff` with part IDs or `bake_handoff` with pair records for [file exchange](exchange.md). |
 | `patch` | Supply `inputs.patch` with a scene patch or compact edit. Reserve review edits for the native session. |
@@ -26,7 +28,7 @@ Check `would_apply`, `would_read` and `would_write`. The scene input includes it
 
 To apply, set `dry_run` to false, copy `result.scene_sha256` to `params.scene_sha256` and add a fresh `output_dir`. The digest guards the scene file. References stay linked to their original resources. A failed requested capture blocks publication. Run `check` on the new `scene.json`. Session revisions apply only within their live session.
 
-Reports show up to two diagnostic groups and eight IDs per list. Check `truncated`, `diagnostics_total` and list totals. A null verdict gives no quality guarantee. Use the [native commands](#discover-the-native-commands) below for more detail or direct session control.
+Reports show up to two diagnostic groups. Scene lists show up to eight items. File findings and cost rankings show up to five IDs or rows. Check `truncated`, `diagnostics_total` and list totals. A null verdict gives no quality guarantee. Use the [native commands](#discover-the-native-commands) below for more detail or direct session control.
 
 ## Discover the native commands
 
@@ -67,7 +69,7 @@ The preview should report `would_apply: true`. The next call moves the post in a
 
 ## Reuse a session
 
-With Python 3.14 and the executable available on PATH, run the following from the same root. The SDK uses Python's standard library.
+With Python 3.14 and the executable available on PATH, run the following from the same root. The SDK uses Python's standard library. In a checkout, `PolykeelSession()` looks for `target/release` then `target/debug`. Pass `exe_path` to select a specific executable. Check `pk.describe()["capabilities"]` before invoking optional session methods.
 
 ```python
 from pathlib import Path
@@ -94,3 +96,5 @@ Expect `18308 True`. For a raw `polykeel serve --stdio` connection, exchange one
 Match the reply by ID. Require protocol 1, then load a scene. Keep its revision with the next edit. On `REVISION_CONFLICT`, fetch status, reconcile the scene and prepare a new edit. Check `applied` before advancing the revision. End the owned process with `close` (scope `session`) or the SDK context manager.
 
 The optional `mcp` command is a separate adapter. Direct CLI and stdio calls require no MCP setup. A session protocol number and a scene schema number each apply only to their own data.
+
+In Python, catch `PolykeelError` for handled failures. `code` is the session's numeric RPC code or the one-shot job's string code. `native_code` preserves an available engine diagnostic, e.g. `SELECTOR_GUARD_FAILED`. For a job, inspect `field` and `retryable`. A completed GLB check returns a dict even on exit 3.

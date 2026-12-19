@@ -4,6 +4,9 @@ use crate::*;
 use glam::DQuat;
 use polykeel_mesh::Profile2D;
 
+mod distance;
+pub use distance::{PathDistribution, PathPlacement, PathSampling};
+
 #[derive(Clone, Debug)]
 pub enum CurvePath {
     Polyline(Vec<DVec3>),
@@ -35,6 +38,59 @@ fn bezier([a, b, c, d]: [DVec3; 4], t: f64) -> (DVec3, DVec3) {
     let (l, h) = (p.lerp(q, t), q.lerp(r, t));
     (l.lerp(h, t), h - l)
 }
+fn path_frame(
+    origin: DVec3,
+    t: DVec3,
+    mode: FrameMode,
+    up_hint: DVec3,
+    previous: Option<&Frame>,
+) -> Result<Frame> {
+    let (u, v) = if mode == FrameMode::Upright {
+        (tangent(DVec3::Y.cross(t))?, DVec3::Y)
+    } else {
+        let up = if let Some(last) = previous {
+            DQuat::from_rotation_arc(last.tangent, t) * last.v
+        } else if up_hint.cross(t).length_squared() > 1e-16 {
+            up_hint
+        } else {
+            [DVec3::X, DVec3::Y, DVec3::Z][t.abs().min_position()]
+        };
+        let u = tangent(up.cross(t))?;
+        (u, t.cross(u))
+    };
+    Ok(Frame {
+        origin,
+        tangent: t,
+        u,
+        v,
+    })
+}
+
+/// Uniform Catmull–Rom spans as exact cubics, including the wraparound tangents.
+pub fn catmull_cubics(
+    points: &[DVec3],
+    closed: bool,
+    tension: f64,
+) -> impl Iterator<Item = [DVec3; 4]> {
+    let n = points.len();
+    let count = if closed { n } else { n.saturating_sub(1) };
+    let scale = (1. - tension) / 6.;
+    (0..count).map(move |i| {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        let prev = if i > 0 || closed {
+            points[(i + n - 1) % n]
+        } else {
+            2. * a - b
+        };
+        let next = if i + 2 < n || closed {
+            points[(i + 2) % n]
+        } else {
+            2. * b - a
+        };
+        [a, a + scale * (b - prev), b - scale * (next - a), b]
+    })
+}
+
 impl CurvePath {
     fn samples(&self, steps: usize) -> Result<Vec<(DVec3, DVec3)>> {
         segments(steps, 1)?;
@@ -100,25 +156,7 @@ impl CurvePath {
         }
         let mut out: Vec<Frame> = Vec::with_capacity(samples.len());
         for (origin, t) in samples {
-            let (u, v) = if mode == FrameMode::Upright {
-                (tangent(DVec3::Y.cross(t))?, DVec3::Y)
-            } else {
-                let up = if let Some(last) = out.last() {
-                    DQuat::from_rotation_arc(last.tangent, t) * last.v
-                } else if up_hint.cross(t).length_squared() > 1e-16 {
-                    up_hint
-                } else {
-                    [DVec3::X, DVec3::Y, DVec3::Z][t.abs().min_position()]
-                };
-                let u = tangent(up.cross(t))?;
-                (u, t.cross(u))
-            };
-            out.push(Frame {
-                origin,
-                tangent: t,
-                u,
-                v,
-            });
+            out.push(path_frame(origin, t, mode, up_hint, out.last())?);
         }
         Ok(out)
     }
