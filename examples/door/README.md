@@ -8,7 +8,17 @@ This fixture separates UV authoring from attachment and geometry export. It uses
 
 ## Run the handoff
 
-From the package or checkout root with [PolyKeel on PATH](../../README.md#build-the-lamp), run this Python example once with a new `out/door-demo` directory. It needs no UV library or baker.
+From the package or checkout root with [PolyKeel on PATH](../../README.md#build-the-lamp), use the [bound export job](export.json) to write geometry and both handoffs under `out/door-bound`.
+
+```sh
+polykeel compile --request examples/door/export.json --json
+```
+
+If [UVKeel](https://github.com/olivecrow/uvkeel) is installed, run `uvkeel check --request examples/door/check-uv.json --json` to verify the door's exported `bake_uv` at 4 px.
+
+### Compare the two binding states
+
+Run this Python example once with a fresh `out/door-demo` directory. It needs no UV library or baker.
 
 ```python
 from pathlib import Path
@@ -41,4 +51,4 @@ The two Low meshes have the **same topology hash** and different geometry hashes
 
 An independent caller checked the stored coordinates with the UVKeel library on each tile. At a 4 px margin both passed with no overlaps, padding violations, collapsed triangles or out-of-bounds triangles. Raising the threshold to 32 px gave 12 padding violations per tile. This result tests the example, with no dependency on UVKeel for the walkthrough.
 
-See the [exchange contract](../../docs/exchange.md) for ownership, interpretation and stopping rules. No maps are baked.
+See the [exchange contract](../../docs/exchange.md) for the file checks. The export ends at paired geometry. For actual texture output, follow the [optional BakeKeel walkthrough](https://github.com/olivecrow/bakekeel/blob/v0.1.0-beta.1/docs/polykeel.md). If you already compiled `out/door-bound`, continue at the selection file step.

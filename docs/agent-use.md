@@ -2,6 +2,32 @@
 
 Use the executable for bounded work. Select a warm session when many operations share a scene. The working directory for these examples is the repository or local binary package root. See [getting started](../README.md#build-the-lamp) for the executable path.
 
+## Compact JSON jobs
+
+Start with the [short agent guide](../AGENT.md). Run `polykeel <op> --request job.json --json`. Use `-` for one UTF-8 document on stdin followed by EOF. Paths resolve from the job file or the working directory for stdin. Nested files own their paths. Inspect `polykeel describe <op> --schema --json` only when needed.
+
+Every job needs `inputs.scene`. Use a new `output_dir` for writes. Follow paths in `artifacts` relative to that directory. The complete list is in `keel_result.json`. If a process ends without a valid reply, check the manifest before retrying.
+
+| Operation | Call details |
+| --- | --- |
+| `build` | Use `params:{}` for part, vertex and triangle counts. |
+| `check` | Omit `checks` for all scene checks. An affected scope still evaluates the full scene in a new process. No checks returns `CHECK_INCOMPLETE`. Use the native check below for detailed face data. |
+| `inspect` | Use `params:{"target":"shade","direction":"iso_fr"}` for a lamp preview. A renderer is required. |
+| `compile` | Choose `format` and `base_name`. Add `uv_handoff` with part IDs or `bake_handoff` with pair records for [file exchange](exchange.md). |
+| `patch` | Supply `inputs.patch` with a scene patch or compact edit. Reserve review edits for the native session. |
+
+Preview the wall repair from the repository root with `polykeel patch --request preview.json --json` and this `preview.json`.
+
+```json
+{"interface_version":1,"request_id":"move-1","inputs":{"scene":"examples/windowed-wall/scene.json","patch":"examples/windowed-wall/patch-move-post.json"},"params":{},"dry_run":true}
+```
+
+Check `would_apply`, `would_read` and `would_write`. The scene input includes its linked resources. Preview lists requested captures (`inspect` or compact `see`) without rendering them. Rejected edits list no writes.
+
+To apply, set `dry_run` to false, copy `result.scene_sha256` to `params.scene_sha256` and add a fresh `output_dir`. The digest guards the scene file. References stay linked to their original resources. A failed requested capture blocks publication. Run `check` on the new `scene.json`. Session revisions apply only within their live session.
+
+Reports show up to two diagnostic groups and eight IDs per list. Check `truncated`, `diagnostics_total` and list totals. A null verdict gives no quality guarantee. Use the [native commands](#discover-the-native-commands) below for more detail or direct session control.
+
 ## Discover the native commands
 
 Start with `polykeel --version`, `polykeel describe` and `polykeel <command> --help`. Discovery lists capabilities, modes, styles, presets, macros and protocol versions. Some capabilities live in the session or SDK. The native CLI accepts positional scene and patch paths. Its output shape depends on the operation.

@@ -1,0 +1,1 @@
+{"interface_version":1,"request_id":"lamp-glb","inputs":{"scene":"scene.json"},"params":{"format":"glb","base_name":"lamp"},"output_dir":"../../out/lamp"}

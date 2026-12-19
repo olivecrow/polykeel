@@ -1,6 +1,8 @@
 # PolyKeel
 
-**Private beta candidate** · Headless Rust modeler · CLI & Python · MIT
+**v0.1.0-beta.1** · Headless Rust modeler · JSON CLI & Python · MIT
+
+[Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
 
 Describe a model in JSON, change one part, check the geometry and export a GLB or OBJ. An agent can work by part ID and read the results without opening an editor. The same scene drives the model, inspection images and geometry handoff.
 
@@ -12,20 +14,19 @@ These are three captures from the [desk lamp scene](examples/desk-lamp/scene.jso
 
 ## Build the lamp
 
-This candidate was checked on 64-bit Windows with Rust 1.94.1 and the MSVC toolchain. From the source root, use PowerShell to build the executable and make it available in this shell.
+Download the [Windows x64 ZIP](https://github.com/olivecrow/polykeel/releases/download/v0.1.0-beta.1/PolyKeel-v0.1.0-beta.1-windows-x86_64.zip) and compare its SHA-256 with [SHA256SUMS.txt](https://github.com/olivecrow/polykeel/releases/download/v0.1.0-beta.1/SHA256SUMS.txt). Extract into a new folder. In PowerShell from that folder, run
 
 ```powershell
-cargo build --release --locked -p polykeel-cli
-$env:Path = "$PWD\target\release;$env:Path"
-polykeel describe
-polykeel build examples/desk-lamp/scene.json
-polykeel check examples/desk-lamp/scene.json
-polykeel compile examples/desk-lamp/scene.json --out-dir out --name lamp
+$env:Path = "$PWD;$env:Path"
+polykeel describe --json
+polykeel build --request examples/desk-lamp/job.json --json
+polykeel check --request examples/desk-lamp/job.json --json
+polykeel compile --request examples/desk-lamp/export.json --json
 ```
 
-If you already have a locally prepared Windows package, use `$env:Path = "$PWD;$env:Path"` in its extracted root and start at `polykeel describe`. No release download is available yet.
+Expect **3 parts, 18,308 triangles and 9,136 vertices**. The topology check returns `passed: true`. Under `out/lamp`, open the GLB listed in `artifacts`. See `keel_result.json` for all files. To repeat the export, set a fresh `output_dir` in [export.json](examples/desk-lamp/export.json). Relative paths start at the request file.
 
-Expect **3 parts, 18,308 triangles and 9,136 vertices** on the tested build. The topology check returns `passed: true`. Open the exact `geometry_path` printed by `compile`. It includes a fresh job directory. The build manifest lists the files for that export.
+For a source build, use Rust 1.94.1 or newer and `cargo build --release --locked -p polykeel-cli`. Add `target/release` to PATH in place of the package root. Discovery reports the build version and a separate `release_tag` for packaged binaries.
 
 To reproduce the first view with a compatible graphics adapter, run
 
@@ -44,7 +45,7 @@ Read `paths` in the result. Change `--mode` to `wireframe` or `part_id` for the 
 | [Plaza](examples/world-composition/README.md) | Assemble three independent buildings using relative references. |
 | [Organic blend](examples/organic-blend/scene.json) | Explore a sandstone form and its local material projection. |
 
-For a single job, use the native CLI. For incremental edits, keep one `serve --stdio` process with the [Python SDK](sdk/python/polykeel.py) or speak JSON-RPC directly. See the [agent guide](docs/agent-use.md), [schemas](schemas/v1/) and [mesh exchange contract](docs/exchange.md).
+For short machine-readable replies, use [one-shot JSON jobs](AGENT.md). For incremental edits, keep one `serve --stdio` process with the [Python SDK](sdk/python/polykeel.py) or speak JSON-RPC directly. See the [agent guide](docs/agent-use.md), [schemas](schemas/v1/) and [mesh exchange contract](docs/exchange.md).
 
 ## A modeling case study
 
@@ -60,8 +61,8 @@ Blender finished first. Only Three.js included the east lodge. The two highest r
 
 ## Limits
 
-- This build uses native subcommands such as `polykeel check <scene>`. It does not accept a common `--request … --json` job envelope. Use `--help` for command options and `describe` for capabilities.
+- Use `describe <op> --schema --json` for a single job schema. Native commands such as `polykeel check <scene>` return additional detail and have their own output format.
 - A check covers only the listed tests. Inspect diagnostics, export losses, UV channels and the imported model in the target environment. The exchange files stop at prepared geometry.
-- Tested here on Windows x86-64. Capture requires a compatible graphics backend. No other platform or binary distribution has been verified for this candidate.
+- The Windows x86-64 build uses MSVC. Capture requires a compatible DX12 or Vulkan adapter. Other platforms are unverified.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

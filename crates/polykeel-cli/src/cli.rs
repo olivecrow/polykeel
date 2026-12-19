@@ -14,6 +14,7 @@ use std::{
     name = "polykeel",
     version,
     about = "Headless scene modeling and validation",
+    after_help = "JSON jobs\n  polykeel describe --json\n  polykeel describe <op> --schema --json\n  polykeel <op> --request job.json|- --json",
     disable_help_subcommand = true
 )]
 struct Cli {
@@ -258,6 +259,9 @@ fn one_shot(s: &mut Session, cmd: Command) -> Result<Value> {
 }
 
 pub fn run() -> Result<ExitCode> {
+    if std::env::args_os().skip(1).any(|arg| arg == "--json") {
+        return Ok(crate::agent::run());
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) if !e.use_stderr() => {

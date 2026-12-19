@@ -1,0 +1,14 @@
+{
+  "interface_version": 1,
+  "request_id": "door-1",
+  "inputs": {"scene": "bound.json"},
+  "params": {
+    "base_name": "door",
+    "uv_handoff": ["door", "handle"],
+    "bake_handoff": [
+      {"part": "door", "pair_id": "door_pair", "cage_offset": 0.003},
+      {"part": "handle", "pair_id": "handle_pair", "cage_offset": 0.003}
+    ]
+  },
+  "output_dir": "../../out/door-bound"
+}

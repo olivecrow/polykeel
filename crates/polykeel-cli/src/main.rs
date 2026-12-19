@@ -1,7 +1,9 @@
+mod agent;
 mod cli;
 mod lifecycle;
 mod mcp;
 mod serve;
+mod tool;
 
 use polykeel_core::PolykeelError;
 use serde::Serialize;

@@ -6,11 +6,11 @@ Use this contract to pass a triangulated part to a UV author, return coordinates
 
 | Record or step | Producer | Consumer and evidence |
 | --- | --- | --- |
-| `uv_handoff_export` | PolyKeel session `compile` with `uv_handoff` | A host reads the manifest, OBJ, ordered corner map, channels and digests. |
-| UV creation and validation | A host, an artist or a library caller | The host preserves the remap and validates stored UVs. A UV library may consume only buffers. |
-| `uv_attachment` | The host prepares a named corner stream | PolyKeel resolves a scene resource, validates identity and indices and binds it to a variant. |
-| `bake_handoff` | PolyKeel session `compile` with `bake_handoff` | The host verifies High, Low and optional cage files for each pair. |
-| Map request and completion | Proposed downstream workflow | No baker or completion record ships here. A geometry export cannot certify a texture. |
+| `uv_handoff_export` | PolyKeel `compile` with `uv_handoff` | Read the manifest, OBJ, ordered corner map, channels and digests. |
+| UV creation and validation | [UVKeel](https://github.com/olivecrow/uvkeel/blob/v1.0.0-beta.1/docs/cli.md) or another UV author | Preserve the corner mapping and check stored UVs per texture set. |
+| `uv_attachment` | UVKeel `map` or `pack` on bound input, or a host | PolyKeel resolves a scene resource, validates identity and indices and binds it to a variant. |
+| `bake_handoff` | PolyKeel `compile` with `bake_handoff` | Verify High, Low and optional cage files for each pair. |
+| Bake request and result | [BakeKeel](https://github.com/olivecrow/bakekeel/blob/v0.1.0-beta.1/docs/usage.md) or another baker | Check coverage and output files after transferring the selected maps. |
 
 ### 1. Freeze one revision
 
@@ -42,7 +42,7 @@ Validate the coordinates after rounding to the target precision, independently p
 
 Match each `pair_id`, part ID, transform and material identity. Preserve `material_slots` and `id_mapping`. Here `door_pair` uses oak, `handle_pair` uses bronze, each with a separate texture set. Check Low and cage vertex count, ordered indices, topology digest and local frame. Inspect cage fit separately. Matching topology alone cannot establish projection coverage.
 
-Before handing off to a baker, the host must still declare the texture set, UV name, resolution, map list, projection distances and output conventions. A possible request would specify a tangent-space normal map and ambient occlusion with linear data, tangent convention, dilation, filenames and a new destination. Keep this information separate from the v1 records. No such request is executed by this example.
+The host supplies the texture set, UV name, resolution, maps, projection distances and output conventions separately. With BakeKeel, put a selection file beside `bake_handoff.json` and include every pair. For the sample's `bake_uv`, set `uv_proof.channel`, `uv_proof.low_sha256` for the actual Low file and `uv_proof.corners` in OBJ face order. Build that array from the verified attachment using `corners[corner_map[i]] = data[i]`. Use separate sets for the two overlapping tiles. Run `plan`, `run` and `check` with the [baker's request format](https://github.com/olivecrow/bakekeel/blob/v0.1.0-beta.1/examples/job.json).
 
 | Failure exercise | Expected stopping point |
 | --- | --- |
@@ -52,7 +52,7 @@ Before handing off to a baker, the host must still declare the texture set, UV n
 
 ## Interpreting tool results
 
-A native PolyKeel command reports operation-specific JSON, a Rust library call returns a `Result` and a C call returns an integer status plus output buffers. Keep the outcome of the call distinct from its quality verdict. For example, UVKeel's C validation status 0 still requires checking all violation counters and `incomplete`. See [native CLI behavior](agent-use.md).
+For a JSON `check` job require exit 0, `ok:true` and `passed:true`. A successful export with `passed:null` establishes no texture verdict. UVKeel's C validation status 0 still requires checking all violation counters and `incomplete`. See [one-shot and native CLI behavior](agent-use.md).
 
 This optional **host-authored observation** summarizes a check in the sample. The host supplies tool identity, version, paths, settings, aggregation and status. It reads the counters from the library. None of the three exchange records requires this wrapper.
 

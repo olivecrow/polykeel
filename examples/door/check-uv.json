@@ -1,0 +1,6 @@
+{
+  "interface_version": 1,
+  "request_id": "door-uv-1",
+  "inputs": {"mesh": "../../out/door-bound/uv/door/uv_handoff_export.json"},
+  "params": {"uv_channel": "bake_uv", "resolution_px": [512, 512], "padding_px": 4}
+}

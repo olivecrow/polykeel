@@ -16,6 +16,8 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+sha2 = "0.10"
+ctrlc = "3.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
