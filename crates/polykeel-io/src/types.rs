@@ -357,7 +357,8 @@ impl ImportedMesh {
             triangle_count: mesh.indices.len(),
             material_slots: mesh
                 .face_materials
-                .iter()
+                .chunk_by(|a, b| a == b)
+                .map(|run| &run[0])
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .cloned()

@@ -4,7 +4,7 @@ use super::*;
 /// a vertex or cloning a transaction does not scan/copy the entire wire set.
 #[derive(Default, Clone, Debug)]
 pub struct WireEdges {
-    links: Pages<Vec<u32>>,
+    links: Pages<smallvec::SmallVec<[u32; 2]>>,
     count: usize,
 }
 impl WireEdges {
@@ -15,7 +15,7 @@ impl WireEdges {
         self.count == 0
     }
     pub fn neighbors(&self, v: u32) -> &[u32] {
-        self.links.get(v).map_or(&[], Vec::as_slice)
+        self.links.get(v).map_or(&[], smallvec::SmallVec::as_slice)
     }
     pub fn contains(&self, &(a, b): &Edge) -> bool {
         self.neighbors(a).binary_search(&b).is_ok()
@@ -33,10 +33,9 @@ impl WireEdges {
             return;
         }
         for (u, v) in [(a, b), (b, a)] {
-            let mut neighbors = self.neighbors(u).to_vec();
+            let neighbors = self.links.get_or_insert_with(u, Default::default);
             let i = neighbors.binary_search(&v).unwrap_err();
             neighbors.insert(i, v);
-            self.links.insert(u, neighbors);
         }
         self.count += 1;
     }
@@ -45,9 +44,8 @@ impl WireEdges {
             return;
         }
         for (u, v) in [(a, b), (b, a)] {
-            let mut neighbors = self.neighbors(u).to_vec();
+            let neighbors = self.links.get_or_insert_with(u, Default::default);
             neighbors.remove(neighbors.binary_search(&v).unwrap());
-            self.links.insert(u, neighbors);
         }
         self.count -= 1;
     }

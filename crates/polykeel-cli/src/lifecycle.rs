@@ -54,7 +54,13 @@ fn stop_reader(reader: thread::JoinHandle<()>) {
             unsafe {
                 CancelSynchronousIo(reader.as_raw_handle());
             }
-            thread::sleep(Duration::from_millis(1));
+            // An idle pipe normally unwinds on the first cancellation. Avoid
+            // a fixed timer tick on every successful session close.
+            if start.elapsed() < Duration::from_micros(200) {
+                thread::yield_now();
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
     if reader.is_finished() {
@@ -67,11 +73,14 @@ fn valid_id(id: &Value) -> bool {
 }
 
 fn reply(out: &mut impl Write, id: &Value, result: Result<Value>) -> io::Result<()> {
-    let msg = match result {
-        Ok(v) => json!({"jsonrpc":"2.0","id":id,"result":v}),
-        Err(e) => json!({"jsonrpc":"2.0","id":id,"error":e}),
-    };
-    writeln!(out, "{msg}")?;
+    let mut msg = json!({"jsonrpc":"2.0","id":id});
+    match result {
+        Ok(v) => msg["result"] = v,
+        Err(e) => msg["error"] = json!(e),
+    }
+    let mut line = serde_json::to_vec(&msg)?;
+    line.push(b'\n');
+    out.write_all(&line)?;
     out.flush()
 }
 
@@ -204,24 +213,27 @@ impl Supervisor {
     fn pump(
         &mut self,
         rx: mpsc::Receiver<Event>,
-        jobs: mpsc::Sender<Call>,
+        mut submit: impl FnMut(Call) -> io::Result<Option<Result<Value>>>,
         idle: Duration,
     ) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let mut eof = false;
         let mut last = Instant::now();
         loop {
+            let mut ready = None;
             if self.active.is_none() {
                 if let Some(call) = self.queue.pop_front() {
                     self.active = Some((call.id.clone(), call.method.clone()));
-                    if jobs.send(call).is_err() {
-                        return Err(io::Error::other("session stopped"));
+                    if let Some(result) = submit(call)? {
+                        ready = Some(Event::Done(result, Value::Null));
                     }
                 } else if eof {
                     break;
                 }
             }
-            let event = if self.active.is_some() {
+            let event = if ready.is_some() {
+                ready
+            } else if self.active.is_some() {
                 rx.recv().ok()
             } else {
                 rx.recv_timeout(idle.saturating_sub(last.elapsed())).ok()
@@ -255,39 +267,74 @@ impl Supervisor {
     }
 }
 
-pub fn run(idle_secs: u64, dir: PathBuf) -> Result<()> {
+pub fn run(idle_secs: u64, dir: PathBuf, sequential: bool) -> Result<()> {
     let (tx, rx) = mpsc::channel();
-    let (jobs, work) = mpsc::channel::<Call>();
-    let mut supervisor = Supervisor {
-        status: json!(Session::new().status()),
-        ..Default::default()
-    };
-    let done = tx.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let incoming = tx.clone();
+    let reader = thread::Builder::new()
+        .name("input".into())
+        .spawn(move || read_lines(incoming, flag))?;
+    let idle = Duration::from_secs(idle_secs);
     let worker = thread::Builder::new()
         .name("session".into())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
+        .stack_size(8 * 1024 * 1024);
+    let failed = |_| Error::new(-32603, "session worker failed");
+    let result = if sequential {
+        // Synchronous SDK callers submit exactly one request at a time. Keep
+        // the same framing, validation, EOF and idle rules, but avoid two
+        // cross-thread handoffs and a full status snapshot after each call.
+        drop(tx);
+        worker
+            .spawn(move || {
+                let mut session = Session::new();
+                Supervisor::default().pump(
+                    rx,
+                    |call| {
+                        Ok(Some(serve::execute(
+                            &mut session,
+                            &call.method,
+                            call.params,
+                            &dir,
+                        )))
+                    },
+                    idle,
+                )
+            })?
+            .join()
+            .map_err(failed)?
+    } else {
+        let (jobs, work) = mpsc::channel::<Call>();
+        let mut supervisor = Supervisor {
+            status: json!(Session::new().status()),
+            ..Default::default()
+        };
+        let owner = worker.spawn(move || {
             let mut session = Session::new();
             for call in work {
                 let result = serve::execute(&mut session, &call.method, call.params, &dir);
-                if done
+                if tx
                     .send(Event::Done(result, json!(session.status())))
                     .is_err()
                 {
                     break;
                 }
             }
-            session.shutdown();
         })?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = stop.clone();
-    let reader = thread::spawn(move || read_lines(tx, flag));
-    let result = supervisor.pump(rx, jobs, Duration::from_secs(idle_secs));
+        let result = supervisor.pump(
+            rx,
+            move |call| {
+                jobs.send(call)
+                    .map_err(|_| io::Error::other("session stopped"))?;
+                Ok(None)
+            },
+            idle,
+        );
+        owner.join().map_err(failed)?;
+        result
+    };
     stop.store(true, Ordering::Release);
     stop_reader(reader);
-    worker
-        .join()
-        .map_err(|_| Error::new(-32603, "session worker failed"))?;
     match result {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),

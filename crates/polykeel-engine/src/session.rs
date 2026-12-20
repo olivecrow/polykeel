@@ -2,6 +2,7 @@ use super::*;
 use polykeel_render::HeadlessRenderer;
 /// Optional features common to file jobs and warm sessions.
 pub const MODELING_FEATURES: &[&str] = &[
+    "nested_prefabs",
     "indexed_mesh",
     "check_asset",
     "inspect_asset",
@@ -121,6 +122,7 @@ pub struct Session {
     pub(crate) previous: Option<Snapshot>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) renderer: Option<HeadlessRenderer>,
+    pub(crate) scene_frames: frames::Frames<(Revision, ReviewRevision, [u8; 32], usize)>,
 }
 impl Session {
     pub fn new() -> Self {
@@ -146,6 +148,7 @@ impl Session {
                     "review",
                     "check",
                     "inspect",
+                    "load_preview",
                     "compile",
                     "checkpoint",
                     "uv_handoff",
@@ -239,10 +242,9 @@ impl Session {
     /// Provide a read-only virtual resource, with the same path resolution as a file.
     pub fn register_reference(&mut self, path: impl AsRef<Path>, source: impl AsRef<[u8]>) {
         let path = path.as_ref();
-        self.inputs.files.insert(
-            path.canonicalize().unwrap_or_else(|_| path.to_owned()),
-            Arc::from(source.as_ref()),
-        );
+        self.inputs
+            .files
+            .insert(prefab::normalized(path), Arc::from(source.as_ref()));
     }
     pub fn load_path(
         &mut self,
@@ -297,7 +299,7 @@ impl Session {
             warnings: vec![],
         };
         let files = std::mem::take(&mut self.inputs.files);
-        self.close_scene();
+        self.replace_subject();
         self.inputs = eval::Inputs {
             base,
             files,
@@ -324,6 +326,7 @@ impl Session {
         let (world, s) = self.inputs.build(self.document()?, &mut cache)?;
         self.cache = cache;
         self.world = Some(Arc::new(world));
+        self.scene_frames = Default::default();
         self.last = Some(s.clone());
         Ok(s)
     }
@@ -448,6 +451,13 @@ impl Session {
             });
         }
         Ok(out)
+    }
+    /// Explicit close frees the device. A new subject in the same session
+    /// can reuse its pipelines, with no image or scene caches carried over.
+    pub(crate) fn replace_subject(&mut self) {
+        let renderer = self.renderer.take();
+        self.close_scene();
+        self.renderer = renderer;
     }
     pub fn close_scene(&mut self) {
         *self = Self::default();

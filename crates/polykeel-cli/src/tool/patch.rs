@@ -1,15 +1,12 @@
 use super::{engine, findings, native, summarize};
 use crate::{
-    agent::{Failure, Job, Report, Result, check_cancel, parse, regular_file},
+    agent::{Failure, Job, Report, Result, check_cancel, parse},
     serve,
 };
 use polykeel_engine::Session;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 fn hash(scene: &Path) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(fs::read(scene)?)))
@@ -35,60 +32,18 @@ pub fn guard(job: &Job, scene: &Path) -> Result<String> {
     Ok(digest)
 }
 
-// The stage and the final directory are siblings. Relative paths stay valid after publication.
-fn rebase(uri: &mut String, src: &Path, stage: &Path) -> Result<()> {
-    if uri.starts_with("embedded:") {
-        return Ok(());
-    }
-    let path = src.join(&*uri);
-    regular_file(&path, "inputs.scene")?;
-    if Path::new(uri).is_absolute() {
-        return Ok(());
-    }
-    let absolute = path.canonicalize()?;
-    let mut rel = PathBuf::new();
-    for ancestor in stage.ancestors() {
-        if let Ok(tail) = absolute.strip_prefix(ancestor) {
-            *uri = rel.join(tail).to_string_lossy().replace('\\', "/");
-            return Ok(());
-        }
-        rel.push("..");
-    }
-    *uri = absolute.to_string_lossy().into_owned();
-    Ok(())
-}
-fn save(session: &Session, dir: &Path) -> Result<()> {
-    let mut doc = session.document().map_err(engine)?.clone();
-    let stage = dir.canonicalize()?;
-    for res in doc.resources.values_mut() {
-        rebase(&mut res.uri, session.base_dir(), &stage)?
-    }
-    for mat in doc.materials.values_mut() {
-        for tex in mat.textures.values_mut() {
-            if let Some(uri) = tex.uri.as_mut() {
-                rebase(uri, session.base_dir(), &stage)?
-            }
-        }
-    }
-    let dest = dir.join("scene.json");
-    let bytes =
-        serde_json::to_vec_pretty(&doc).map_err(|e| Failure::runtime("INVALID_OUTPUT", e))?;
-    fs::write(&dest, bytes)?;
-    let mut verify = Session::new();
-    verify.load_path(&dest, false, None).map_err(engine)?;
-    verify.build().map_err(engine)?;
-    verify.shutdown();
-    Ok(())
-}
-
 pub fn apply(
     session: &mut Session,
     job: &Job,
     stage: Option<&Path>,
     digest: String,
 ) -> Result<Report> {
-    let data = fs::read(job.input("patch").unwrap())?;
-    let request = parse(&data, "inputs.patch")?;
+    let request = if let Some(p) = job.input("patch") {
+        parse(&fs::read(p)?, "inputs.patch")?
+    } else {
+        json!({"schema_version":1,"scene_id":session.document().map_err(engine)?.scene_id,
+        "operation_id":job.id,"base_revision":session.revision(),"ops":job.params["ops"]})
+    };
     if request.get("base_review_revision").is_some() {
         return Err(Failure::invalid(
             "UNSUPPORTED_PATCH",
@@ -121,6 +76,21 @@ pub fn apply(
     };
     let mut out = Report::new(json!({"revision":v["new_revision"],"applied":applied}));
     out.passed = Some(accepted);
+    if v["extensions"].get("prefab").is_some() {
+        summarize(&v["extensions"], "prefab", "prefab_total", &mut out.result);
+        summarize(
+            &v["extensions"],
+            "invalidated_parts",
+            "invalidated_total",
+            &mut out.result,
+        );
+        for key in ["prefab_total", "invalidated_total"] {
+            if let Some(n) = v["extensions"].get(key) {
+                out.result[key] = n.clone();
+            }
+        }
+        out.result["recomputed_geometry"] = v["recomputed_geometry"].clone();
+    }
     if v["extensions"].get("edits").is_some() {
         summarize(&v["extensions"], "edits", "edits_total", &mut out.result);
     }
@@ -132,7 +102,11 @@ pub fn apply(
     if job.preview {
         out.result["would_apply"] = json!(accepted);
         out.result["scene_sha256"] = json!(digest);
-        out.result["would_read"] = json!(["scene", "patch"]);
+        out.result["would_read"] = if job.input("patch").is_some() {
+            json!(["scene", "patch"])
+        } else {
+            json!(["scene"])
+        };
         out.result["would_write"] = if !accepted {
             json!([])
         } else if inspection {
@@ -140,10 +114,34 @@ pub fn apply(
         } else {
             json!(["scene.json", "keel_result.json"])
         };
+        if accepted && let Some(events) = v["extensions"]["prefab"].as_array() {
+            out.result["would_read"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("linked scenes"));
+            if v["extensions"]["source_edits"] == true
+                || events
+                    .iter()
+                    .any(|event| event.get("to").is_some() || event.get("resource").is_some())
+            {
+                out.result["would_write"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("source_*.json"));
+            }
+        }
     } else if applied {
         check_cancel()?;
-        save(session, stage.unwrap())?;
-        out.files.push(("scene", "scene.json".into()));
+        for file in session.write_scene_bundle(stage.unwrap()).map_err(engine)? {
+            out.files.push((
+                if file == "scene.json" {
+                    "scene"
+                } else {
+                    "source"
+                },
+                file,
+            ));
+        }
     }
     if hash(job.input("scene").unwrap())? != digest {
         return Err(changed());

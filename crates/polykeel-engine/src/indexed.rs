@@ -226,7 +226,11 @@ impl Session {
                 "indexed edits require the loaded part and no scene checks or capture",
             ));
         }
-        let mut mesh = p.mesh.clone();
+        // A single non-tag command already has a kernel transaction or a
+        // fully preflighted write. Only multi-command or tag updates need
+        // a separate copy-on-write root to roll back earlier mutations.
+        let mut staged = None;
+        let new_snapshot = digest(&(p.snapshot, hash))?;
         let mut ids = BTreeSet::new();
         let mut count = 0;
         let ctx = direct::Direct {
@@ -273,6 +277,13 @@ impl Session {
                     return Err(invalid("unknown indexed part or duplicate modifier"));
                 }
                 if *enabled {
+                    let single = req.ops.len() == 1
+                        && matches!(&edits[..], [edit] if !matches!(edit, MeshEdit::Tag { .. }));
+                    let mesh = if single {
+                        &mut p.mesh
+                    } else {
+                        staged.get_or_insert_with(|| p.mesh.clone())
+                    };
                     for edit in edits {
                         if count != 0 && matches!(edit.target(), Some(EditTarget::Element(_))) {
                             return Err(error(
@@ -280,17 +291,19 @@ impl Session {
                                 "element reference follows another edit",
                             ));
                         }
-                        ctx.apply(&mut mesh, table, edit)?;
+                        ctx.apply(mesh, table, edit)?;
                         count += 1;
                     }
                 }
             }
-            if count > 0 {
-                p.snapshot = digest(&(p.snapshot, hash))?;
-            }
             Ok(())
         })?;
-        p.mesh = mesh;
+        if let Some(mesh) = staged {
+            p.mesh = mesh;
+        }
+        if count > 0 {
+            p.snapshot = new_snapshot;
+        }
         p.modifiers.extend(ids);
         self.revision.0 += 1;
         self.last = Some(p.summary());

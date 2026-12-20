@@ -267,6 +267,32 @@ fn raw_session() {
 }
 
 #[test]
+fn sequential_session_preserves_revision_checks_and_shutdown() {
+    let mut c = Client::new(&["serve", "--stdio", "--sequential"]);
+    c.send("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"status\"}\n");
+    assert_eq!(c.read()["error"]["code"], -32002);
+    assert_eq!(
+        c.rpc("describe", json!({"protocol_versions":[1]}))["protocol_version"],
+        1
+    );
+    assert_eq!(c.rpc("load", json!({"path":WALL}))["revision"], 1);
+    assert_eq!(
+        c.rpc("patch", json!({"request":movement(),"dry_run":true}))["would_apply"],
+        true
+    );
+    assert_eq!(c.rpc("status", json!({}))["revision"], 1);
+    let changed = c.rpc("patch", movement());
+    assert_eq!(changed["new_revision"], 2);
+    assert_eq!(c.rpc("patch", movement()), changed);
+    assert_eq!(
+        c.rpc("cancel", json!({"request_id":1}))["status"],
+        "completed"
+    );
+    assert_eq!(c.rpc("close", json!({"scope":"session"}))["closed"], true);
+    c.exited();
+}
+
+#[test]
 fn stdio_requires_ids_and_can_reopen_a_scene() {
     assert_eq!(command(&["serve"], 2)["error"]["code"], -32602);
     let mut c = Client::new(&["serve", "--stdio"]);
@@ -365,21 +391,26 @@ fn stdio_indexed_mesh_roundtrip() {
 
 #[test]
 fn eof_and_framing() {
-    let mut c = Client::new(&["serve", "--stdio"]);
-    c.send("broken\n[]\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"load\"}\n");
-    for code in [-32700, -32600, -32002] {
-        assert_eq!(c.read()["error"]["code"], code);
-    }
-    c.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"describe\",\"params\":{\"protocol_versions\":[2]}}\n");
-    assert_eq!(c.read()["error"]["code"], -32602);
-    c.send("{\"jsonrpc\":\"2.0\",\"id\":\"한");
-    c.send("글\",\"method\":\"describe\",\"params\":{\"protocol_versions\":[1]}}\n");
-    assert_eq!(c.read()["id"], "한글");
-    c.send(
+    for args in [
+        &["serve", "--stdio"][..],
+        &["serve", "--stdio", "--sequential"],
+    ] {
+        let mut c = Client::new(args);
+        c.send("broken\n[]\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"load\"}\n");
+        for code in [-32700, -32600, -32002] {
+            assert_eq!(c.read()["error"]["code"], code);
+        }
+        c.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"describe\",\"params\":{\"protocol_versions\":[2]}}\n");
+        assert_eq!(c.read()["error"]["code"], -32602);
+        c.send("{\"jsonrpc\":\"2.0\",\"id\":\"한");
+        c.send("글\",\"method\":\"describe\",\"params\":{\"protocol_versions\":[1]}}\n");
+        assert_eq!(c.read()["id"], "한글");
+        c.send(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"close\",\"params\":{\"scope\":\"session\"}}",
     );
-    drop(c.child.stdin.take());
-    c.exited();
+        drop(c.child.stdin.take());
+        c.exited();
+    }
 }
 
 #[test]
@@ -422,10 +453,16 @@ fn cancel_queued_patch_during_capture() {
 }
 #[test]
 fn idle_with_open_pipe() {
-    let mut c = Client::new(&["serve", "--stdio", "--idle-timeout-secs", "1"]);
-    let start = Instant::now();
-    c.exited();
-    assert!(start.elapsed() >= Duration::from_millis(950));
+    for sequential in [false, true] {
+        let mut args = vec!["serve", "--stdio", "--idle-timeout-secs", "1"];
+        if sequential {
+            args.push("--sequential");
+        }
+        let mut c = Client::new(&args);
+        let start = Instant::now();
+        c.exited();
+        assert!(start.elapsed() >= Duration::from_millis(950));
+    }
 }
 
 #[test]

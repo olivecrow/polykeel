@@ -214,6 +214,105 @@ impl Islands {
 }
 
 impl EditableMesh<'_> {
+    // A closed or open fan can be dropped without relabeling when its
+    // opposite edges form a connected chain surviving the deletion.
+    pub(super) fn intact_ring(&self, vertex: u32, removed: &[u32]) -> bool {
+        if removed.len() > 16 {
+            return false;
+        }
+        let mut links = SmallVec::<[Edge; 8]>::new();
+        for &i in removed {
+            let Some(&[a, b, c]) = self.face_vertices(i) else {
+                return false;
+            };
+            let (u, v) = if a == vertex {
+                (b, c)
+            } else if b == vertex {
+                (a, c)
+            } else {
+                (a, b)
+            };
+            if !self.incident_faces(u).iter().any(|&id| {
+                !removed.contains(&id) && self.face_vertices(id).is_some_and(|vs| vs.contains(&v))
+            }) {
+                return false;
+            }
+            links.push((u, v));
+        }
+        if links.is_empty() {
+            return true;
+        }
+        let mut reached = SmallVec::<[u32; 12]>::new();
+        reached.push(links[0].0);
+        while !links.is_empty() {
+            let Some(i) = links
+                .iter()
+                .position(|(a, b)| reached.contains(a) || reached.contains(b))
+            else {
+                return false;
+            };
+            let (a, b) = links.swap_remove(i);
+            reached.push(if reached.contains(&a) { b } else { a });
+        }
+        true
+    }
+
+    // Direct one-record edits have no shadow snapshot. Update the cached
+    // union in place when it is unique. Multi-edit transactions keep using
+    // the general journal, including proofs across more than one deletion.
+    pub(super) fn link_vertices(&mut self, ids: &[u32]) {
+        if self.touched.is_some() {
+            self.invalidate_connectivity();
+            return;
+        }
+        self.invalidate_edges();
+        if self.islands.get().is_some() {
+            Arc::make_mut(&mut self.islands)
+                .get_mut()
+                .unwrap()
+                .join(ids);
+        } else if Arc::strong_count(&self.islands) > 1 {
+            self.islands = Arc::default();
+        }
+    }
+    pub(super) fn unlink_vertices(&mut self, ids: &[u32]) {
+        if self.touched.is_some() || self.islands.get().is_none() {
+            self.invalidate_connectivity();
+            return;
+        }
+        self.invalidate_edges();
+        let cached = self.islands.get().unwrap();
+        // Removing a loose wire/face with independent, now isolated
+        // endpoints just cancels its own unions.
+        if ids.iter().all(|&v| {
+            cached
+                .dense
+                .labels
+                .get(v as usize)
+                .is_none_or(|&root| root == v)
+                && self.incident_faces(v).is_empty()
+                && self.wires.neighbors(v).is_empty()
+        }) {
+            let index = Arc::make_mut(&mut self.islands).get_mut().unwrap();
+            for &v in ids {
+                index.redirects.remove(v);
+            }
+            return;
+        }
+        // Two surviving sides still connect all three corners. For a cut
+        // we cannot prove local, invalidate and rebuild exactly on demand.
+        if ids.len() == 3
+            && loop_edges(ids)
+                .filter(|&e| self.has_edge(e))
+                .take(2)
+                .count()
+                == 2
+        {
+            return;
+        }
+        self.invalidate_connectivity();
+    }
+
     /// Return all live vertices or decline the plan. Redirected roots can
     /// include both joined base components and newly inserted vertices.
     pub fn indexed_island(&self, seed: u32, limit: usize) -> Option<Vec<u32>> {

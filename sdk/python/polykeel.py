@@ -233,9 +233,13 @@ class PolykeelSession:
                     str(self.idle_timeout_secs)]
             if self.artifact_dir is not None:
                 args.extend(["--artifact-dir", self.artifact_dir])
+            # This client never has concurrent requests. Older v1 executables
+            # ignore the child-only hint and keep their regular supervisor.
+            env = os.environ.copy()
+            env.setdefault("POLYKEEL_STDIO_SEQUENTIAL", "1")
             self._proc = subprocess.Popen(
-                args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                encoding="utf-8", errors="strict", bufsize=1,
+                args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
+                encoding="utf-8", errors="strict",
             )
             try:
                 try:
@@ -339,8 +343,19 @@ class PolykeelSession:
         """Re-evaluate intent against cached measurements of the loaded asset."""
         return self._rpc("check", review=review, details=details, revision=self.revision)
 
-    def inspect_asset(self, out_dir, **preview):
-        """Reuse the loaded asset, GPU buffers and images. Use a fresh directory."""
+    def inspect_asset(self, out_dir, *, source=None, **preview):
+        """Capture to a fresh directory. With source, load and inspect in one call.
+
+        A successful source capture replaces the subject. Without source, reuse
+        the current subject, GPU buffers and any matching preview images.
+        """
+        if source is not None:
+            if self._proc is None:
+                self.__enter__()
+            if "load_preview" not in self._capabilities:
+                raise CompatibilityError(self.exe_path, "missing load_preview, use load_asset first")
+            result = self._load(True, None, asset=source, preview=preview, out_dir=out_dir)
+            return result["captures"]
         return self._rpc("inspect", preview=preview, out_dir=out_dir, revision=self.revision)
 
     def asset_faces(self, *faces):
@@ -458,6 +473,55 @@ class PolykeelSession:
             self.revision = max(self.revision, result.get("new_revision", 0))
             self.review_revision = max(self.review_revision, result.get("new_review_revision", 0))
         return result
+
+    def _require_prefabs(self):
+        if self._proc is None:
+            self.__enter__()
+        if "nested_prefabs" not in self._capabilities:
+            raise CompatibilityError(self.exe_path, "missing nested_prefabs")
+
+    def prefab_edit(self, operation_id=None):
+        """Batch placement edits with ordinary part edits in one transaction."""
+        self._require_prefabs()
+        return self.edit(self.scene_id, self.revision, operation_id or uuid4().hex)
+
+    def override(self, target, *, dry_run=False, **changes):
+        """Change fields on one placement. Use node={"size": [...]} for a generator."""
+        return self.prefab_edit().override(target, **changes).commit(dry_run=dry_run)
+
+    def list_overrides(self, target=None, *, offset=0, limit=8):
+        """Read a bounded page of local differences and source conflicts."""
+        self._require_prefabs()
+        return self._rpc("query", **_fields(kind="list_overrides", target=target,
+                                            offset=offset, limit=limit))
+
+    def revert_override(self, target, field=None, *, dry_run=False):
+        return self.prefab_edit().revert_override(target, field).commit(dry_run=dry_run)
+
+    def apply_override(self, target, field=None, *, to, source_hash=None, dry_run=False):
+        """Promote to the source at reference path to. Save the new graph with save_scene."""
+        edit = self.prefab_edit().apply_override(target, field, to=to, source_hash=source_hash)
+        return edit.commit(dry_run=dry_run)
+
+    def unpack(self, target, *, dry_run=False):
+        return self.prefab_edit().unpack(target).commit(dry_run=dry_run)
+
+    def unpack_all(self, target, *, dry_run=False):
+        return self.prefab_edit().unpack_all(target).commit(dry_run=dry_run)
+
+    def make_unique(self, target, name, *, dry_run=False):
+        return self.prefab_edit().make_unique(target, name).commit(dry_run=dry_run)
+
+    def create_variant(self, target, name, *, dry_run=False):
+        return self.prefab_edit().create_variant(target, name).commit(dry_run=dry_run)
+
+    def edit_group(self, target, ops, *, dry_run=False):
+        return self.prefab_edit().edit_group(target, ops).commit(dry_run=dry_run)
+
+    def save_scene(self, out_dir):
+        """Atomically publish an editable scene and changed sources to a fresh directory."""
+        self._require_prefabs()
+        return self._rpc("compile", format="scene", output_dir=out_dir, revision=self.revision)
 
     def patch_compact(self, request=None, **options):
         return self.patch(request, **options)
@@ -932,6 +996,53 @@ class Edit(_Modifiers):
             self._tuples.append(compact)
         self._ops.extend(operations)
         return self
+
+    def set_reference(self, reference, resource, translation=None, rotation_xyzw=None,
+                      scale=None, **options):
+        """Insert or replace a complete scene reference, including its transform."""
+        options.setdefault("transform", _placement(translation, rotation_xyzw, scale))
+        return self._add(None, dict(op="set_reference", reference=reference,
+                                    value=dict(resource=resource, **options)))
+
+    def override(self, target, **changes):
+        self.pk._require_prefabs()
+        fields = []
+        for key, value in changes.items():
+            if key == "node":
+                if not isinstance(value, dict) or not value:
+                    raise ValueError("node expects a nonempty dictionary of fields")
+                fields.extend(("node." + k, v) for k, v in value.items())
+            else:
+                fields.append((key, value))
+        if not fields:
+            raise ValueError("override requires one or more fields")
+        return self._add(None, *(dict(op="override", target=target, field=k, value=v)
+                                 for k, v in fields))
+
+    def _prefab(self, op, target, **params):
+        self.pk._require_prefabs()
+        return self._add(None, _fields(op=op, target=target, **params))
+
+    def apply_override(self, target, field=None, *, to, source_hash=None):
+        return self._prefab("apply_override", target, field=field, to=to, source_hash=source_hash)
+
+    def revert_override(self, target, field=None):
+        return self._prefab("revert_override", target, field=field)
+
+    def make_unique(self, target, name):
+        return self._prefab("make_unique", target, name=name)
+
+    def create_variant(self, target, name):
+        return self._prefab("create_variant", target, name=name)
+
+    def unpack(self, target):
+        return self._prefab("unpack", target)
+
+    def unpack_all(self, target):
+        return self._prefab("unpack_all", target)
+
+    def edit_group(self, target, ops):
+        return self._prefab("edit_group", target, ops=list(ops))
 
     def _modifier(self, kind, compact, options, **params):
         modifier = dict(kind=kind, id=f"edit.{self.base_revision}.{len(self._ops)+1}",

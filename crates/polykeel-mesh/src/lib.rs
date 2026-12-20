@@ -15,6 +15,7 @@ type Result<T> = std::result::Result<T, PolykeelError>;
 
 pub type Edge = (u32, u32);
 
+#[inline]
 pub fn edge_key(a: u32, b: u32) -> Edge {
     (a.min(b), a.max(b))
 }

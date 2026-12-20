@@ -113,13 +113,7 @@ pub(crate) struct Batch {
 }
 
 impl Asset {
-    pub(super) fn scene(
-        &mut self,
-        materials: &BTreeMap<String, Material>,
-        base: &Path,
-        origin: Option<Origin>,
-        use_maps: bool,
-    ) -> Result<r::RenderScene> {
+    pub(in crate::asset) fn prepare_batches(&mut self) -> Result<()> {
         if self.batches.is_none() {
             let mut grouped = BTreeMap::<_, Vec<usize>>::new();
             for (i, s) in self.source.layout.surfaces.iter().enumerate() {
@@ -183,6 +177,17 @@ impl Asset {
             }
             self.batches = Some(batches);
         }
+        Ok(())
+    }
+
+    pub(super) fn scene(
+        &mut self,
+        materials: &BTreeMap<String, Material>,
+        base: &Path,
+        origin: Option<Origin>,
+        use_maps: bool,
+    ) -> Result<r::RenderScene> {
+        self.prepare_batches()?;
         let flip_v = matches!(origin, Some(Origin::BottomLeft))
             || (origin.is_none() && self.source.layout.format != "glb");
         let mut scene = r::RenderScene::default();

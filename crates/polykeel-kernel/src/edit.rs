@@ -230,6 +230,13 @@ impl Generated {
     }
 }
 
+pub(super) fn mark_split(r: &mut ProvenanceRecord) {
+    r.mapping_shape = match r.mapping_shape {
+        MappingShape::Merged | MappingShape::ManyToMany => MappingShape::ManyToMany,
+        _ => MappingShape::Split,
+    };
+}
+
 fn annotate(
     m: &mut EditableMesh<'_>,
     table: &mut ProvenanceTable,
@@ -248,10 +255,7 @@ fn annotate(
         }
     }
     if split {
-        r.mapping_shape = match r.mapping_shape {
-            MappingShape::Merged | MappingShape::ManyToMany => MappingShape::ManyToMany,
-            _ => MappingShape::Split,
-        };
+        mark_split(&mut r);
     }
     let id = table.intern(r)?;
     m.set_provenance(i, id)
@@ -297,9 +301,62 @@ fn run_edits(
     mut table: Option<&mut ProvenanceTable>,
     cap_tag: Option<&str>,
 ) -> Result<()> {
+    let face_id = |fi: usize| u32::try_from(fi).map_err(|_| Invalid("face id overflow"));
+    // These primitive writes already reject every failure before publishing.
+    // Keep the full journal for compound batches, attributed polygons, edits
+    // with post-validation, and any operation touching a cached edge order.
+    if let [one] = edits {
+        use MeshEdit::*;
+        if let AddVertex(p) = *one {
+            return m.add_vertex(p).map(drop);
+        }
+        if m.can_commit_directly() {
+            match one {
+                AddEdge(e) => return m.add_edge(*e),
+                DeleteVertex(v) => return m.delete_vertex(*v, false),
+                DeleteFace(f) => return m.delete_face(face_id(*f)?),
+                DeleteVertexCascade(v) => return m.delete_vertex(*v, true),
+                DeleteEdge { edge, cascade } => return m.delete_edge(*edge, *cascade),
+                DeleteEdges { edges, cascade } if edges.len() == 1 => {
+                    return m.delete_edge(edges[0], *cascade);
+                }
+                SubdivideEdges { edges, levels: 1 } if edges.len() == 1 => {
+                    let e = edge_key(edges[0].0, edges[0].1);
+                    if let Some(plan) = local_subdivision::Cut::edge(m, e, 0.5) {
+                        return plan.publish(m, None);
+                    }
+                }
+                SplitEdge { edge, t } => {
+                    if let Some(plan) = local_subdivision::Cut::edge(m, *edge, *t) {
+                        return plan.publish(m, None);
+                    }
+                }
+                SubdivideFaces { faces, levels: 1 } if faces.len() == 1 => {
+                    if let Some(plan) = local_subdivision::Cut::face(m, faces[0]) {
+                        return plan.publish(m, table);
+                    }
+                }
+                CreateFace(f) if f.vertices.len() == 3 && f.corners.is_empty() => {
+                    let [a, b, c] = f.vertices[..] else {
+                        unreachable!()
+                    };
+                    let points = [a, b, c].map(|v| m.point(v));
+                    if let [Some(x), Some(y), Some(z)] = points
+                        && a != b
+                        && a != c
+                        && b != c
+                        && !m.has_authored_uvs()
+                    {
+                        validate_local_triangle([x, y, z], m.next_face())?;
+                        return m.add_face(f.clone()).map(drop);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     m.transaction(
         |work| {
-            let face_id = |fi: usize| u32::try_from(fi).map_err(|_| Invalid("face id overflow"));
             for edit in edits {
                 use MeshEdit::*;
                 let before = work.next_face();
@@ -358,6 +415,18 @@ fn run_edits(
     )
 }
 
+pub(super) fn validate_local_triangle(points: [DVec3; 3], id: u32) -> Result<()> {
+    let extent = polykeel_core::Aabb3::from_points(&points)
+        .unwrap()
+        .diagonal();
+    polykeel_mesh::validate_triangle(
+        points,
+        polykeel_core::Tolerance::default().at(extent),
+        id as usize,
+        0,
+    )
+}
+
 fn validate_changes(work: &EditableMesh<'_>, dirty: &[u32]) -> Result<()> {
     let mut check = PolyMesh::default();
     for &i in dirty {
@@ -369,15 +438,7 @@ fn validate_changes(work: &EditableMesh<'_>, dirty: &[u32]) -> Result<()> {
             && face.corners.is_empty()
         {
             let points = [a, b, c].map(|v| work.point(v).unwrap());
-            let extent = polykeel_core::Aabb3::from_points(&points)
-                .unwrap()
-                .diagonal();
-            polykeel_mesh::validate_triangle(
-                points,
-                polykeel_core::Tolerance::default().at(extent),
-                i as usize,
-                0,
-            )?;
+            validate_local_triangle(points, i)?;
             continue;
         }
         let start = check.vertices.len() as u32;

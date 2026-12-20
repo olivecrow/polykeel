@@ -78,6 +78,16 @@ const GUIDES: &[Guide] = guides![
     "lathe",
     "poly_build",
     "instances",
+    "nested_prefabs",
+    "override",
+    "list_overrides",
+    "apply_override",
+    "revert_override",
+    "unpack",
+    "unpack_all",
+    "edit_group",
+    "make_unique",
+    "create_variant",
     "relations",
 ];
 

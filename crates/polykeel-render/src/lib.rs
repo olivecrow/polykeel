@@ -9,7 +9,7 @@ pub mod scene;
 mod texture;
 
 pub use config::*;
-pub use gpu::{CaptureResult, HeadlessRenderer};
+pub use gpu::{CaptureResult, FramePixels, HeadlessRenderer};
 use polykeel_core::{DiagnosticCode, PolykeelError};
 pub use scene::*;
 

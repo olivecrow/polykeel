@@ -327,6 +327,44 @@ pub enum PatchOp {
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },
+    Override {
+        target: String,
+        field: String,
+        value: Value,
+    },
+    RevertOverride {
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+    },
+    ApplyOverride {
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        to: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_hash: Option<ContentHash>,
+    },
+    MakeUnique {
+        target: String,
+        #[serde(deserialize_with = "wire::id")]
+        name: String,
+    },
+    CreateVariant {
+        target: String,
+        #[serde(deserialize_with = "wire::id")]
+        name: String,
+    },
+    Unpack {
+        target: String,
+    },
+    UnpackAll {
+        target: String,
+    },
+    EditGroup {
+        target: String,
+        ops: Vec<PatchOp>,
+    },
     SetReference {
         reference: SceneInstanceId,
         value: SceneReferenceDef,
@@ -533,6 +571,9 @@ pub enum CaptureTarget {
     Snapshot(SnapshotTarget),
     Element(ElementRef),
     Parts(#[serde(deserialize_with = "wire::nonempty_set")] Vec<PartId>),
+    /// Evaluated placement paths, distinct from local IDs and element handles.
+    Path(#[serde(deserialize_with = "wire::capture_path")] String),
+    Paths(#[serde(deserialize_with = "wire::capture_paths")] Vec<String>),
     Selector(Box<SelectorAst>),
     Anchor(AnchorRef),
     Feature {
@@ -585,6 +626,11 @@ pub enum ViewDistance {
 }
 
 impl InspectRequest {
+    pub fn from_value(v: serde_json::Value) -> Result<Self, PolykeelError> {
+        let request: Self = wire::from_value(v)?;
+        request.validate()?;
+        Ok(request)
+    }
     pub fn parse_json(input: &str) -> Result<Self, PolykeelError> {
         let request: Self = wire::parse(input)?;
         request.validate()?;
@@ -609,7 +655,25 @@ impl InspectRequest {
     }
 
     fn check_target(&self, scene: &SceneDocument) -> Result<(), PolykeelError> {
+        // Linked children are available only after evaluation. Check the
+        // local placement here, then resolve the full path against the world.
+        let check_path = |path: &str| -> Result<(), PolykeelError> {
+            if let Some((root, child)) = path.split_once('/') {
+                if scene.references.contains_key(&SceneInstanceId::new(root)?) {
+                    return Ok(());
+                }
+                let id = InstanceId::new(child)?;
+                if lookup(&scene.instances, &id, "instance")?.part.as_str() != root {
+                    return Err(invalid("wrong instance for capture target"));
+                }
+                Ok(())
+            } else {
+                scene.part(&PartId::new(path)?).map(drop)
+            }
+        };
         let (part, instance) = match &self.target {
+            CaptureTarget::Path(path) => return check_path(path),
+            CaptureTarget::Paths(paths) => return paths.iter().try_for_each(|p| check_path(p)),
             CaptureTarget::Snapshot(s) => (&s.part, &s.instance),
             CaptureTarget::Element(e) => (&e.part, &e.instance),
             CaptureTarget::Selector(s) => return scene.selector(s),
@@ -635,6 +699,13 @@ impl InspectRequest {
 impl PatchRequest {
     pub fn parse_json(input: &str) -> Result<Self, PolykeelError> {
         let request: Self = wire::parse(input)?;
+        request.validate_syntax()?;
+        Ok(request)
+    }
+
+    /// Decode the object already parsed by a protocol envelope.
+    pub fn from_value(v: serde_json::Value) -> Result<Self, PolykeelError> {
+        let request: Self = wire::from_value(v)?;
         request.validate_syntax()?;
         Ok(request)
     }
@@ -794,6 +865,27 @@ impl PatchRequest {
                         .get_mut(layer)
                         .ok_or_else(|| invalid(format!("missing layer {layer}")))?
                         .enabled = *enabled;
+                }
+                // Resolving a placement requires the source files. The engine
+                // checks these ops against the evolving transaction, in order.
+                Override { .. }
+                | ApplyOverride { .. }
+                | RevertOverride { .. }
+                | Unpack { .. }
+                | UnpackAll { .. }
+                | EditGroup { .. } => {}
+                MakeUnique { name, target } | CreateVariant { name, target } => {
+                    // Subsequent set_reference ops in this transaction can
+                    // already place the newly declared root resource.
+                    if !target.contains('/')
+                        && candidate
+                            .to_mut()
+                            .resources
+                            .insert(name.clone(), ResourceDef::prefab(name))
+                            .is_some()
+                    {
+                        return Err(invalid(format!("duplicate resource {name}")));
+                    }
                 }
                 SetReference {
                     reference, value, ..

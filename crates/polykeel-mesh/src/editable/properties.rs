@@ -37,17 +37,21 @@ impl FaceRange {
     }
 
     pub(super) fn build(base: &Base<'_>) -> BlockTree<Self> {
-        let mut ranges = Vec::new();
-        for f in 0..base.face_count() as u32 {
-            let ids = base.vertices(f);
-            let point = Self::measure(ids, |v| base.positions()[v as usize]);
-            if f.is_multiple_of(BLOCK) {
-                ranges.push(point);
-            } else {
-                let r = ranges.last_mut().unwrap();
-                *r = r.union(point);
-            }
-        }
+        use rayon::prelude::*;
+        let count = base.face_count() as u32;
+        let block = |i: u32| {
+            let first = i * BLOCK;
+            (first..first.saturating_add(BLOCK).min(count))
+                .map(|f| Self::measure(base.vertices(f), |v| base.positions()[v as usize]))
+                .reduce(Self::union)
+                .unwrap()
+        };
+        let chunks = 0..count.div_ceil(BLOCK);
+        let ranges = if count >= 131_072 {
+            chunks.into_par_iter().with_min_len(32).map(block).collect()
+        } else {
+            chunks.map(block).collect()
+        };
         BlockTree::new(ranges, Self::union)
     }
 }

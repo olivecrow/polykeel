@@ -373,6 +373,7 @@ pub(crate) fn read_obj(path: &Path, mut review: Option<&mut SourceLayout>) -> Re
     let mut label_changed = true;
     let mut triangles = Vec::new();
     let mut refs = Vec::new();
+    let mut scratch: Option<PolyFace> = None;
     let mut source_face = 0;
     let mut material_ids = BTreeMap::new();
     let mut ordered_uvs = Vec::new();
@@ -432,6 +433,7 @@ pub(crate) fn read_obj(path: &Path, mut review: Option<&mut SourceLayout>) -> Re
                 if name.is_empty() {
                     return Err(invalid("missing OBJ material"));
                 }
+                scratch = None;
                 let next = names.len();
                 if review.is_some() {
                     surface.material_index =
@@ -450,13 +452,15 @@ pub(crate) fn read_obj(path: &Path, mut review: Option<&mut SourceLayout>) -> Re
                     .clone();
             }
             Some("f") => {
-                let mut face = PolyFace {
-                    vertices: Vec::new(),
+                // Review streams straight to triangles. Reuse the temporary
+                // loop, including its allocation, across adjacent OBJ faces.
+                let mut face = scratch.take().unwrap_or_else(|| PolyFace {
+                    vertices: Vec::with_capacity(4),
                     corners: Vec::new(),
                     material_slot: slot.clone(),
                     face_group: None,
                     provenance: ProvenanceId(0),
-                };
+                });
                 let mut coords = Vec::new();
                 refs.clear();
                 for word in words {
@@ -499,8 +503,7 @@ pub(crate) fn read_obj(path: &Path, mut review: Option<&mut SourceLayout>) -> Re
                     layout.surfaces.last_mut().unwrap().triangles += triangles.len();
                     for &corners in &triangles {
                         let idx = corners.map(|j| face.vertices[j]);
-                        let [a, b, c] = idx.map(|i| poly.vertices[i as usize]);
-                        let normal = (b - a).cross(c - a).normalize_or_zero();
+                        let mut normal = None;
                         ordered.indices.push(idx);
                         ordered.face_materials.push(slot.clone());
                         ordered.sources.push(polykeel_mesh::TriangleSource {
@@ -514,11 +517,16 @@ pub(crate) fn read_obj(path: &Path, mut review: Option<&mut SourceLayout>) -> Re
                             ordered.corner_normals.push(if n != ABSENT {
                                 normals[n as usize]
                             } else {
-                                normal
+                                *normal.get_or_insert_with(|| {
+                                    let [a, b, c] = idx.map(|i| poly.vertices[i as usize]);
+                                    (b - a).cross(c - a).normalize_or_zero()
+                                })
                             });
                         }
                     }
                     source_face += 1;
+                    face.vertices.clear();
+                    scratch = Some(face);
                 } else {
                     poly.faces.push(face);
                     face_uvs.push(coords);

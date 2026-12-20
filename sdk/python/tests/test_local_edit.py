@@ -29,6 +29,17 @@ class LocalEditTests(unittest.TestCase):
     def info(self):
         return self.pk.query("stats")["indexed"]
 
+    def test_bounds_scope_checks_part_not_individual_elements(self):
+        def scoped(x):
+            return self.selected(dict(Sel.faces.indices(3, 0), scope=dict(
+                bounds=dict(min=[x, .4, 0], max=[x, .6, 0]))))
+        self.assertEqual(scoped(.5), [0, 3])
+        self.assertEqual(scoped(2), [])
+        self.pk.edit_mesh().add_vertex([4, 0, 0]).commit()
+        self.assertEqual(scoped(2), [0, 3])
+        self.pk.edit_mesh().delete_vertex(8).commit()
+        self.assertEqual(scoped(2), [])
+
     def test_overlapping_islands_filtered_pick_and_boolean_pruning(self):
         f, e, v = Sel.faces, Sel.edges, Sel.vertices
         part = f.island("f:2") & f.bounds([0.3, 0, 0], [1, 0.5, 0], "center")

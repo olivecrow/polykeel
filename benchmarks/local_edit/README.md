@@ -1,5 +1,7 @@
 # Local mesh editing on the CPU
 
+[Current development results](../performance.md#indexed-geometry) include startup, capture and the updated selector. The tables on this page preserve the original measurements and reproduction commands.
+
 Use [one Python session](../../docs/local-edit.md) to load and index the geometry once. The largest flat grid contained **100,820,001 distinct triangle records**. On this machine each of the 12 common operations took less than **0.21 ms at p95** through the Python SDK on that grid. Budget separately for the initial 10.810 s of loading and preparation, file export, and the number of IDs returned.
 
 [All 356 series](summary.csv) · [33,026 measurements in 27 traces](results/) · [File round trip](roundtrip.json) · [How to repeat the measurements](#repeat-the-measurements)

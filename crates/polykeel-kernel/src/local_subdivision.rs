@@ -5,6 +5,9 @@ use crate::*;
 use polykeel_mesh::{Edge, EditableMesh, edge_key, loop_edges};
 use std::collections::BTreeSet;
 
+mod cut;
+pub(super) use cut::Cut;
+
 type Surface<'a> = EditableMesh<'a>;
 
 fn unsupported(reason: &'static str) -> PolykeelError {

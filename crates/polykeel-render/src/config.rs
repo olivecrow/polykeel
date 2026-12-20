@@ -64,7 +64,7 @@ pub enum WireScope {
     Triangle,
     Selected,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WireConfig {
     pub enabled: bool,
     /// Normalized display sRGB, e.g. [1., 176./255., 32./255., 1.] for #FFB020.
@@ -85,7 +85,7 @@ impl Default for WireConfig {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum VisibilityFilter {
     #[default]
     Scene,
@@ -142,7 +142,7 @@ pub struct CameraSnapshot {
     pub views: Vec<CameraView>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CameraSpec {
     pub direction: CameraDirection,
     pub distance: Option<f64>,
@@ -166,7 +166,7 @@ impl Default for CameraSpec {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderConfig {
     pub preset: CapturePreset,
     pub mode: RenderMode,

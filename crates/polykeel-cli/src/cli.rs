@@ -77,6 +77,9 @@ enum Command {
     Serve {
         #[arg(long, required = true)]
         stdio: bool,
+        /// One in-flight request. Use the default mode for concurrent cancellation.
+        #[arg(long)]
+        sequential: bool,
         #[arg(long, default_value_t = 120)]
         idle_timeout_secs: u64,
         #[arg(long, default_value = "artifacts")]
@@ -222,6 +225,11 @@ fn one_shot(s: &mut Session, cmd: Command) -> Result<Value> {
                 && !dry_run
                 && result["applied"] == true
             {
+                if s.has_source_edits() {
+                    return Err(Error::params(
+                        "A multi-file patch needs patch --request with a fresh output_dir",
+                    ));
+                }
                 let data = if result.get("new_review_revision").is_some() {
                     serde_json::to_vec_pretty(&s.review_state())?
                 } else {
@@ -267,9 +275,12 @@ pub fn run() -> Result<ExitCode> {
         Command::Serve {
             idle_timeout_secs,
             artifact_dir,
+            sequential,
             ..
         } => {
-            lifecycle::run(idle_timeout_secs, artifact_dir)?;
+            let sequential = sequential
+                || std::env::var_os("POLYKEEL_STDIO_SEQUENTIAL").is_some_and(|v| v == "1");
+            lifecycle::run(idle_timeout_secs, artifact_dir, sequential)?;
             Ok(ExitCode::SUCCESS)
         }
         cmd => {

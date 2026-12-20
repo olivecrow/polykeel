@@ -72,6 +72,27 @@ pub fn checked_id(s: String) -> Result<String, PolykeelError> {
     NodeId::new(&s)?;
     Ok(s)
 }
+pub(crate) fn checked_path(path: &str) -> Result<(), PolykeelError> {
+    for segment in path.split('/') {
+        NodeId::new(segment)?;
+    }
+    Ok(())
+}
+pub fn capture_path<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let path = String::deserialize(d)?;
+    if !path.contains('/') {
+        return Err(D::Error::custom("expected a placement path"));
+    }
+    checked_path(&path).map_err(D::Error::custom)?;
+    Ok(path)
+}
+pub fn capture_paths<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let paths: Vec<String> = nonempty_set(d)?;
+    for path in &paths {
+        checked_path(path).map_err(D::Error::custom)?;
+    }
+    Ok(paths)
+}
 pub fn id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     checked_id(String::deserialize(d)?).map_err(D::Error::custom)
 }
@@ -201,6 +222,13 @@ impl<'de> Deserialize<'de> for Strict {
 pub fn parse<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, PolykeelError> {
     let error = |e: serde_json::Error| crate::invalid(e.to_string());
     let Strict(v) = serde_json::from_str(input).map_err(error)?;
+    from_value(v)
+}
+
+pub(crate) fn from_value<T: serde::de::DeserializeOwned>(
+    v: serde_json::Value,
+) -> Result<T, PolykeelError> {
+    let error = |e: serde_json::Error| crate::invalid(e.to_string());
     if has_null(&v) {
         return Err(crate::invalid("unexpected null"));
     }

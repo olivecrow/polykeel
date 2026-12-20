@@ -611,9 +611,11 @@ impl Planner<'_, '_> {
         let b = if local || self.placement == DMat4::IDENTITY {
             bounds
         } else {
-            let b = spatial::transform_bounds(bounds, self.placement.inverse());
-            spatial::expanded(b, 1e-10 * (1. + b.min.abs().max(b.max.abs()).max_element()))
+            spatial::transform_bounds(bounds, self.placement.inverse())
         };
+        // A centroid or a transformed point can round past an exact endpoint.
+        // Only expand the candidate query. The original predicate decides.
+        let b = spatial::expanded(b, 1e-10 * (1. + b.min.abs().max(b.max.abs()).max_element()));
         let m = self.scope.ctx.m;
         let limit = if pass == Search::Wide {
             usize::MAX
@@ -840,6 +842,9 @@ impl<'a> MeshContext<'a> {
                     .as_ref()
                     .is_some_and(|ts| !ts.iter().all(|t| self.tags.contains(t)))
                 || s.bounds.is_some_and(|b| {
+                    if world.is_none() && placement == DMat4::IDENTITY {
+                        return !m.vertex_bounds_overlap(b);
+                    }
                     !world
                         .map(|(_, p)| p.world_aabb)
                         .or_else(|| {
@@ -864,7 +869,16 @@ impl<'a> MeshContext<'a> {
             to_local: matrix.inverse(),
             world,
         };
-        let mut predicate = ast.predicate.clone();
+        // Borrow the common case. Only unordered explicit index predicates
+        // need a private copy for binary search.
+        fn needs_sort(expr: &SelectorExpr) -> bool {
+            match expr {
+                SelectorExpr::Geometric(Geometric::Indices { indices }) => !indices.is_sorted(),
+                SelectorExpr::And(items) | SelectorExpr::Or(items) => items.iter().any(needs_sort),
+                SelectorExpr::Not(inner) => needs_sort(inner),
+                _ => false,
+            }
+        }
         fn normalize(expr: &mut SelectorExpr) {
             match expr {
                 SelectorExpr::Geometric(Geometric::Indices { indices }) => indices.sort_unstable(),
@@ -875,7 +889,10 @@ impl<'a> MeshContext<'a> {
                 _ => {}
             }
         }
-        normalize(&mut predicate);
+        let mut predicate = std::borrow::Cow::Borrowed(&ast.predicate);
+        if needs_sort(&predicate) {
+            normalize(predicate.to_mut());
+        }
         let plan = Planner {
             scope: &scope,
             ast,

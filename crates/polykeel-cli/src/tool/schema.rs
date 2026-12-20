@@ -74,8 +74,9 @@ pub fn describe(doc: &mut Value) {
             .iter()
             .map(|name| json!(name)),
     );
-    doc["session"] = json!({"protocol_versions":[1],"only":["load","query","status","cancel","close","sample_path","scatter_surface"]});
+    doc["session"] = json!({"protocol_versions":[1],"sequential":"serve --stdio --sequential","inspect_reuse":"reused_images","load_preview":["asset","preview","out_dir"],"only":["load","query","status","cancel","close","sample_path","scatter_surface"]});
     doc["modeling"] = json!({"index":"docs/operations.md","python":"sdk/python/polykeel.py"});
+    doc["prefabs"] = json!({"capture_paths":true,"guide":"docs/features/nested_prefabs.md","list":"build params.list_overrides","edit":"patch params.ops","session_save":"compile format=scene","ops":["override","apply_override","revert_override","make_unique","create_variant","unpack","unpack_all","edit_group"]});
     doc["formats"] = json!(["scene_v1", "patch_v1", "glb", "obj", "indexed", "png"]);
     doc["asset"] = json!({"input":"inputs.asset","check":"params.review","inspect":"params.preview","guide":"docs/asset-review.md"});
 }
@@ -207,13 +208,24 @@ pub fn spec(op: &str) -> Spec {
     let boolean = json!({"type":"boolean"});
     let names = json!({"type":"array","minItems":1,"items":text()});
     let (params, result) = match op {
-        "build" => (
-            object(json!({}), &[]),
-            object(
+        "build" => {
+            let list = object(
+                json!({"target":text(),"offset":count(),"limit":{"type":"integer","minimum":1,"maximum":64}}),
+                &[],
+            );
+            let summary = object(
                 json!({"revision":count(),"parts":count(),"vertices":count(),"triangles":count(),"projection":projection(),"edits":edits(),"edits_total":count()}),
                 &["revision", "parts", "vertices", "triangles"],
-            ),
-        ),
+            );
+            let differences = object(
+                json!({"revision":count(),"overrides":{"type":"array","items":{"type":"object"}},"offset":count(),"total":count(),"truncated":boolean}),
+                &["revision", "overrides", "offset", "total", "truncated"],
+            );
+            (
+                object(json!({"list_overrides":list}), &[]),
+                json!({"oneOf":[summary,differences]}),
+            )
+        }
         "check" => {
             let scene_options = object(
                 json!({"checks":names,"scope":{"enum":["all","affected"],"default":"all","description":"A new file session evaluates the full scene."},
@@ -338,16 +350,22 @@ pub fn spec(op: &str) -> Spec {
         "patch" => {
             inputs = object(
                 json!({"scene":text(),"patch":{"type":"string","minLength":1,"description":"Scene patch v1 or compact patch JSON"}}),
-                &["scene", "patch"],
+                &["scene"],
             );
-            writes = &["scene.json", "optional captures", "keel_result.json"];
+            conditions.push(json!({"oneOf":[{"properties":{"inputs":{"required":["patch"]}}},{"properties":{"params":{"required":["ops"]}}}]}));
+            writes = &[
+                "scene.json",
+                "optional scene sources",
+                "optional captures",
+                "keel_result.json",
+            ];
             (
                 object(
-                    json!({"scene_sha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9A-Fa-f]{64}$","description":"Guard the input scene bytes with their SHA-256 hex digest."}}),
+                    json!({"ops":{"type":"array","minItems":1,"description":"Inline v1 patch ops instead of inputs.patch. See describe --feature nested_prefabs --json.","items":{"type":"object","required":["op"],"properties":{"op":text()}}},"scene_sha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9A-Fa-f]{64}$","description":"Guard the input scene bytes with their SHA-256 hex digest."}}),
                     &[],
                 ),
                 object(
-                    json!({"revision":count(),"applied":boolean,"would_apply":boolean,"changed_parts":strings(),"changed_total":count(),"scene_sha256":text(),"would_read":strings(),"would_write":strings(),"projection":projection(),"edits":edits(),"edits_total":count()}),
+                    json!({"revision":count(),"prefab":{"type":"array","items":{"type":"object"}},"prefab_total":count(),"invalidated_parts":strings(),"invalidated_total":count(),"recomputed_geometry":count(),"applied":boolean,"would_apply":boolean,"changed_parts":strings(),"changed_total":count(),"scene_sha256":text(),"would_read":strings(),"would_write":strings(),"projection":projection(),"edits":edits(),"edits_total":count()}),
                     &["revision", "applied", "changed_parts"],
                 ),
             )

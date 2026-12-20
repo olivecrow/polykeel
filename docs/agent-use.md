@@ -97,6 +97,8 @@ Expect `18308 True`. For a raw `polykeel serve --stdio` connection, exchange one
 
 Match the reply by ID. Require protocol 1, then load a scene. Keep its revision with the next edit. On `REVISION_CONFLICT`, fetch status, reconcile the scene and prepare a new edit. Check `applied` before advancing the revision. End the owned process with `close` (scope `session`) or the SDK context manager.
 
+The Python SDK sends one request at a time. For [sequential stdio](features/stdio.md), read `session.sequential` from file discovery. Use the default supervisor for concurrent control messages. Wait for process exit after closing a session.
+
 Each request needs a unique string or integer ID while it is in flight. To cancel a request, send `cancel` with a new ID and the target ID in `params.request_id`. The session protocol and scene schema have independent versions.
 
 In Python, catch `PolykeelError` for handled failures. `code` is the session's numeric RPC code or the one-shot job's string code. `native_code` preserves an available engine diagnostic, e.g. `SELECTOR_GUARD_FAILED`. For a job, inspect `field` and `retryable`. A completed GLB check returns a dict even on exit 3.

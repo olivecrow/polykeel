@@ -32,12 +32,12 @@ polykeel-render = { path = "crates/polykeel-render" }
 polykeel-engine = { path = "crates/polykeel-engine" }
 
 # Pure-Rust workspace dependencies (0 C/C++ compiler calls, 0 GUI/winit)
-blake3 = { version = "=0.3.1", default-features = false, features = ["std", "pure"] }
+blake3 = { version = "=0.3.1", default-features = false, features = ["std", "pure", "rayon"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 clap = { version = "4.6", features = ["derive"] }
 fast-surface-nets = "0.2.1"
 fontdue = "0.9"
-glam = { version = "0.30", features = ["serde"] }
+glam = { version = "0.30", features = ["serde", "bytemuck"] }
 gltf = { version = "1.4", default-features = false, features = ["import", "names", "extras", "utils"] }
 gltf-json = { version = "1.4", features = ["names", "extras"] }
 i_overlay = "9.3"

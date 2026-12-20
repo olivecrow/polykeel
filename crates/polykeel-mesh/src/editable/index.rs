@@ -53,6 +53,7 @@ impl Base<'_> {
 }
 
 impl EditableMesh<'_> {
+    #[inline]
     pub fn incident_faces(&self, v: u32) -> &[u32] {
         if let Some(fan) = self.fans.get(v) {
             return fan;
@@ -62,21 +63,27 @@ impl EditableMesh<'_> {
         }
         self.base.incidence().fan(v)
     }
-    pub fn edge_faces(&self, (a, b): Edge) -> Vec<u32> {
-        let edge = edge_key(a, b);
+    fn edge_fan(&self, (a, b): Edge) -> impl Iterator<Item = u32> + '_ {
+        let key = edge_key(a, b);
         let x = self.incident_faces(a);
         let y = self.incident_faces(b);
-        let fan = if x.len() < y.len() { x } else { y };
-        fan.iter()
-            .copied()
-            .filter(|&i| {
-                self.face_vertices(i)
-                    .is_some_and(|fv| loop_edges(fv).any(|e| e == edge))
+        let (fan, other) = if x.len() < y.len() { (x, b) } else { (y, a) };
+        fan.iter().copied().filter(move |&i| {
+            self.face_vertices(i).is_some_and(|vs| {
+                // A triangle already contains the fan center by construction.
+                if vs.len() == 3 && a != b {
+                    vs.contains(&other)
+                } else {
+                    loop_edges(vs).any(|e| e == key)
+                }
             })
-            .collect()
+        })
     }
-    pub fn has_edge(&self, (a, b): Edge) -> bool {
-        self.wires.contains(&edge_key(a, b)) || !self.edge_faces((a, b)).is_empty()
+    pub fn edge_faces(&self, edge: Edge) -> Vec<u32> {
+        self.edge_fan(edge).collect()
+    }
+    pub fn has_edge(&self, edge: Edge) -> bool {
+        self.wires.contains(&edge) || self.edge_fan(edge).next().is_some()
     }
 
     /// A vertex-connected island. Distinct indices at identical positions do
@@ -131,6 +138,52 @@ impl EditableMesh<'_> {
                 })
             })
         }
+    }
+
+    /// Exact intersection with the AABB of all live points, including loose
+    /// vertices. A scope can intersect the middle of a part without touching a
+    /// single vertex. Track the six independent inequalities, not point hits.
+    pub fn vertex_bounds_overlap(&self, query: Aabb3) -> bool {
+        let Some(index) = self.base.vertex_bounds.get() else {
+            // Do not force a Morton sort when the caller chose lazy loading.
+            let mut found = 0;
+            return self.vertex_ids().any(|i| {
+                found |= coverage(self.point_bounds(i).unwrap(), query);
+                found == FULL
+            });
+        };
+        if self.points.len() == 0 {
+            return index
+                .tree
+                .levels
+                .last()
+                .is_some_and(|root| overlaps(root[0], query));
+        }
+        // A cached node may contain a moved/deleted extremum. Use it only
+        // for pruning. Require a live witness for every remaining side.
+        let found = std::cell::Cell::new(0);
+        let relevant = |b| coverage(b, query) & !found.get() != 0;
+        let include = |b| found.set(found.get() | coverage(b, query));
+        self.visit_changed(true, relevant, |_, b| include(b));
+        if found.get() != FULL {
+            let points = self.base.positions();
+            index.tree.visit(
+                |b| relevant(*b),
+                |leaf| {
+                    for &v in index.leaf(leaf) {
+                        if self.points.get(v).is_none() {
+                            let p = points[v as usize];
+                            include(Aabb3 { min: p, max: p });
+                            if found.get() == FULL {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                },
+            );
+        }
+        found.get() == FULL
     }
 
     fn point_bounds(&self, i: u32) -> Option<Aabb3> {
@@ -202,7 +255,7 @@ impl EditableMesh<'_> {
                 continue;
             }
             if level == 0 {
-                for &id in &idx.order[i * LEAF..((i + 1) * LEAF).min(idx.order.len())] {
+                for &id in idx.leaf(i) {
                     if self.in_base(id, vertices) {
                         best = best.min(visit(id)?);
                     }
@@ -245,7 +298,23 @@ impl EditableMesh<'_> {
     /// Never let a large box build a mesh-sized list just to intersect it
     /// with a handful of known IDs. Test dirty records in their current bounds.
     pub fn candidates(&self, bounds: Aabb3, vertices: bool, limit: usize) -> Option<Vec<u32>> {
-        let mut hits = self.spatial_index(vertices).candidates(bounds, limit)?;
+        // Prune individual records at partial leaves before resolving island
+        // labels, attributes and user guards. The overlay is handled below.
+        let points = self.base.positions();
+        let mut hits = self
+            .spatial_index(vertices)
+            .candidates(bounds, limit, |id| {
+                if vertices {
+                    let p = points[id as usize];
+                    return overlaps(Aabb3 { min: p, max: p }, bounds);
+                }
+                let mut found = 0;
+                self.base.vertices(id).iter().any(|&v| {
+                    let p = points[v as usize];
+                    found |= coverage(Aabb3 { min: p, max: p }, bounds);
+                    found == FULL
+                })
+            })?;
         hits.retain(|&i| self.in_base(i, vertices));
         self.visit_changed(
             vertices,
@@ -346,44 +415,77 @@ fn spread(mut n: u32) -> u32 {
     n = (n | (n << 4)) & 0x030c30c3;
     (n | (n << 2)) & 0x09249249
 }
+const FULL: u32 = 0b111111;
+fn coverage(b: Aabb3, query: Aabb3) -> u32 {
+    b.min.cmple(query.max).bitmask() | (b.max.cmpge(query.min).bitmask() << 3)
+}
+
 fn overlaps(a: Aabb3, b: Aabb3) -> bool {
     a.min.cmple(b.max).all() && b.min.cmple(a.max).all()
 }
 
 impl SpatialIndex {
-    fn build(n: u32, bounds: impl Fn(u32) -> Aabb3) -> Self {
-        let Some(scene) = (0..n).map(&bounds).reduce(Aabb3::union) else {
+    fn build(n: u32, bounds: impl Fn(u32) -> Aabb3 + Sync) -> Self {
+        use rayon::prelude::*;
+        let parallel = n >= 131_072;
+        let scene = if parallel {
+            (0..n)
+                .into_par_iter()
+                .with_min_len(8192)
+                .map(&bounds)
+                .reduce_with(Aabb3::union)
+        } else {
+            (0..n).map(&bounds).reduce(Aabb3::union)
+        };
+        let Some(scene) = scene else {
             return Self {
                 order: vec![],
                 tree: BlockTree::new(vec![], Aabb3::union),
             };
         };
         let scale = 1023. / scene.size().max(DVec3::splat(f64::MIN_POSITIVE));
-        let mut keys: Vec<_> = (0..n)
-            .map(|i| {
-                let p = (bounds(i).center() - scene.min) * scale;
-                let [x, y, z] = p.to_array().map(|v| spread((v as u32).min(1023)));
-                (u64::from(x | y << 1 | z << 2) << 32) | u64::from(i)
-            })
-            .collect();
-        keys.sort_unstable();
+        let key = |i| {
+            let p = (bounds(i).center() - scene.min) * scale;
+            let [x, y, z] = p.to_array().map(|v| spread((v as u32).min(1023)));
+            (u64::from(x | y << 1 | z << 2) << 32) | u64::from(i)
+        };
+        let mut keys: Vec<_> = if parallel {
+            (0..n).into_par_iter().with_min_len(8192).map(key).collect()
+        } else {
+            (0..n).map(key).collect()
+        };
+        if parallel {
+            keys.par_sort_unstable();
+        } else {
+            keys.sort_unstable();
+        }
         let order: Vec<_> = keys.into_iter().map(|key| key as u32).collect();
-        let leaves = order
-            .chunks(LEAF)
-            .map(|ids| {
-                ids.iter()
-                    .copied()
-                    .map(&bounds)
-                    .reduce(Aabb3::union)
-                    .unwrap()
-            })
-            .collect();
+        let leaf = |ids: &[u32]| {
+            ids.iter()
+                .copied()
+                .map(&bounds)
+                .reduce(Aabb3::union)
+                .unwrap()
+        };
+        let leaves = if parallel {
+            order.par_chunks(LEAF).with_min_len(256).map(leaf).collect()
+        } else {
+            order.chunks(LEAF).map(leaf).collect()
+        };
         Self {
             order,
             tree: BlockTree::new(leaves, Aabb3::union),
         }
     }
-    fn candidates(&self, bounds: Aabb3, limit: usize) -> Option<Vec<u32>> {
+    fn leaf(&self, i: usize) -> &[u32] {
+        &self.order[i * LEAF..((i + 1) * LEAF).min(self.order.len())]
+    }
+    fn candidates(
+        &self,
+        bounds: Aabb3,
+        limit: usize,
+        accept: impl Fn(u32) -> bool,
+    ) -> Option<Vec<u32>> {
         if self.order.len() > limit
             && let Some(root) = self.tree.levels.last().map(|level| level[0])
             && bounds.min.cmple(root.min).all()
@@ -395,9 +497,12 @@ impl SpatialIndex {
         let complete = self.tree.visit(
             |b| overlaps(*b, bounds),
             |i| {
-                result.extend_from_slice(
-                    &self.order[i * LEAF..((i + 1) * LEAF).min(self.order.len())],
-                );
+                let leaf = self.tree.levels[0][i];
+                if bounds.min.cmple(leaf.min).all() && bounds.max.cmpge(leaf.max).all() {
+                    result.extend_from_slice(self.leaf(i));
+                } else {
+                    result.extend(self.leaf(i).iter().copied().filter(|&id| accept(id)));
+                }
                 result.len() <= limit
             },
         );

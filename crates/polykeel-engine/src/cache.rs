@@ -127,6 +127,7 @@ pub(crate) struct Cache {
     pub parts: BTreeMap<PartId, (ContentHash, EvaluatedPart)>,
     pub stages: BTreeMap<ContentHash, CachedStage>,
     pub refs: BTreeMap<ContentHash, (Arc<SceneDocument>, Arc<Cache>)>,
+    pub ref_origins: BTreeMap<ContentHash, ContentHash>,
 }
 impl Cache {
     pub fn output(&self, id: &NodeId) -> Result<&Output> {

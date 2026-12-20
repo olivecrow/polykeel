@@ -21,6 +21,7 @@ use polykeel_core::{
     PolykeelError::InvalidGeometry as Invalid,
 };
 use properties::FaceSummary;
+use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -118,8 +119,11 @@ impl Base<'_> {
                 });
             }
         }
+        // Reserve the common extra corner for an edge split.
+        let mut vertices = Vec::with_capacity(4);
+        vertices.extend_from_slice(&m.indices[i]);
         PolyFace {
-            vertices: m.indices[i].to_vec(),
+            vertices,
             corners,
             material_slot: m
                 .face_materials
@@ -162,7 +166,7 @@ pub struct EditableMesh<'a> {
     points: Pages<Option<DVec3>, Aabb3>,
     faces: Pages<Option<Arc<PolyFace>>, FaceSummary>,
     touched: Option<Vec<u32>>,
-    fans: Pages<Arc<[u32]>>,
+    fans: Pages<SmallVec<[u32; 8]>>,
     wires: WireEdges,
     flags: Arc<BTreeMap<Edge, EdgeFlags>>,
     edge_changes: Arc<OnceLock<EdgeChanges>>,
@@ -179,8 +183,23 @@ impl EditableMesh<'static> {
         mesh.validate()?;
         let tolerance =
             polykeel_core::Tolerance::default().at(mesh.compute_aabb().map_or(0., Aabb3::diagonal));
-        for (i, t) in mesh.indices.iter().enumerate() {
-            crate::validate_triangle(t.map(|v| mesh.positions[v as usize]), tolerance, i, i)?;
+        let check = |(i, t): (usize, &[u32; 3])| {
+            crate::validate_triangle(t.map(|v| mesh.positions[v as usize]), tolerance, i, i)
+        };
+        if mesh.indices.len() >= 131_072 {
+            use rayon::prelude::*;
+            // Retain deterministic diagnostics when several triangles are bad.
+            if let Some(err) = mesh
+                .indices
+                .par_iter()
+                .enumerate()
+                .with_min_len(8192)
+                .find_map_first(|item| check(item).err())
+            {
+                return Err(err);
+            }
+        } else {
+            mesh.indices.iter().enumerate().try_for_each(check)?;
         }
         Self::new(Source::Triangles(mesh))
     }
@@ -273,12 +292,14 @@ impl<'a> EditableMesh<'a> {
     pub fn face_ids(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.next_face).filter(|&f| !matches!(self.faces.get(f), Some(None)))
     }
+    #[inline]
     pub fn point(&self, v: u32) -> Option<DVec3> {
         self.points
             .get(v)
             .copied()
             .unwrap_or_else(|| self.base.positions().get(v as usize).copied())
     }
+    #[inline]
     pub fn face_vertices(&self, f: u32) -> Option<&[u32]> {
         match self.faces.get(f) {
             Some(face) => face.as_ref().map(|p| p.vertices.as_slice()),
@@ -307,6 +328,7 @@ impl<'a> EditableMesh<'a> {
         }
     }
 
+    #[inline]
     pub fn flags(&self, edge: Edge) -> EdgeFlags {
         let key = edge_key(edge.0, edge.1);
         self.flags.get(&key).copied().unwrap_or_else(|| {
@@ -326,6 +348,7 @@ impl<'a> EditableMesh<'a> {
         }
     }
 
+    #[inline]
     pub fn has_authored_uvs(&self) -> bool {
         match &self.base.source {
             Source::Triangles(m) => !m.corner_uvs.is_empty(),
@@ -340,6 +363,7 @@ impl<'a> EditableMesh<'a> {
         }
     }
 
+    #[inline]
     pub fn check_topology_edit(&self) -> Result<()> {
         if self
             .base
@@ -353,6 +377,13 @@ impl<'a> EditableMesh<'a> {
         }
         Ok(())
     }
+    /// A single, fully preflighted mutation may publish in place. If an
+    /// edge rank index is live, the transaction journal maintains its bands.
+    #[inline]
+    pub fn can_commit_directly(&self) -> bool {
+        self.touched.is_none() && self.edge_changes.get().is_none()
+    }
+
     fn invalidate_edges(&mut self) {
         if self.edge_changes.get().is_some() || Arc::strong_count(&self.edge_changes) > 1 {
             self.edge_changes = Arc::default();
@@ -404,12 +435,33 @@ impl<'a> EditableMesh<'a> {
             return Err(Invalid("invalid or duplicate edge"));
         }
         self.wires.insert((a, b));
-        self.invalidate_connectivity();
+        self.link_vertices(&[a, b]);
         Ok(())
     }
 
     pub fn delete_edge(&mut self, edge: Edge, cascade: bool) -> Result<()> {
-        self.delete_edges(&[edge], cascade)
+        if self.wires.contains(&edge) {
+            self.check_topology_edit()?;
+            self.wires.remove(&edge);
+            self.set_flags(edge, EdgeFlags::default());
+            self.unlink_vertices(&[edge.0, edge.1]);
+            return Ok(());
+        }
+        self.check_topology_edit()?;
+        let faces = self.edge_faces(edge);
+        if faces.is_empty() {
+            return Err(Invalid("unknown edge"));
+        }
+        if !cascade {
+            return Err(Invalid("referenced edge requires cascade or dissolve"));
+        }
+        if faces.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Invalid("repeated vertex in edge fan"));
+        }
+        for f in faces {
+            self.delete_face(f)?;
+        }
+        Ok(())
     }
 
     /// Resolve the whole selection first. Two selected edges can be the
@@ -450,19 +502,32 @@ impl<'a> EditableMesh<'a> {
         self.check_topology_edit()?;
         self.point(v).ok_or(Invalid("unknown vertex"))?;
         let wires: Vec<_> = self.wires.neighbors(v).iter().map(|&b| (v, b)).collect();
-        let faces = self.incident_faces(v).to_vec();
+        let faces = SmallVec::<[u32; 8]>::from_slice(self.incident_faces(v));
         if !cascade && (!wires.is_empty() || !faces.is_empty()) {
             return Err(Invalid("referenced vertex requires cascade"));
         }
+        if faces.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Invalid("repeated vertex in face fan"));
+        }
+        let keep_island = !faces.is_empty()
+            && wires.is_empty()
+            && self.touched.is_none()
+            && self.islands.get().is_some()
+            && self.intact_ring(v, &faces);
+        let saved = keep_island.then(|| std::mem::take(&mut self.islands));
         for f in faces {
             self.delete_face(f)?;
+        }
+        if let Some(index) = saved {
+            self.islands = index;
         }
         for e in wires {
             self.delete_edge(e, false)?;
         }
         self.points.insert(v, None);
         self.vertices -= 1;
-        self.invalidate_connectivity();
+        // A vertex with no remaining incident links cannot split an island.
+        // All removed links were already accounted for above.
         Ok(())
     }
 
@@ -502,11 +567,20 @@ impl<'a> EditableMesh<'a> {
         self.face_vertices(id).ok_or(Invalid("unknown face"))?;
         self.write_face(id, None)
     }
+    fn fan_mut(&mut self, v: u32) -> &mut SmallVec<[u32; 8]> {
+        self.fans.get_or_insert_with(v, || {
+            if (v as usize) < self.base.positions().len() {
+                SmallVec::from_slice(self.base.incidence().fan(v))
+            } else {
+                SmallVec::new()
+            }
+        })
+    }
     /// Every surface edit changes the same vertex fans. A wire becomes a
     /// surface edge when used in a face. Removing the last use drops that edge.
     fn write_face(&mut self, id: u32, face: Option<PolyFace>) -> Result<()> {
         self.check_topology_edit()?;
-        let old = self.face_vertices(id).unwrap_or_default().to_vec();
+        let old = SmallVec::<[u32; 8]>::from_slice(self.face_vertices(id).unwrap_or_default());
         let new = face.as_ref().map_or(&[][..], |f| f.vertices.as_slice());
         if let Some(f) = &face {
             f.check_indices(self.next_vertex as usize)?;
@@ -534,21 +608,18 @@ impl<'a> EditableMesh<'a> {
         if !new.is_empty() {
             self.triangles += new.len() - 2;
         }
-        if old != new {
+        if old.as_slice() != new {
             for &v in &old {
                 if !new.contains(&v) {
-                    let mut fan = self.incident_faces(v).to_vec();
-                    fan.retain(|&i| i != id);
-                    self.fans.insert(v, fan.into());
+                    self.fan_mut(v).retain(|i| *i != id);
                 }
             }
             for &v in new {
                 if !old.contains(&v) {
-                    let mut fan = self.incident_faces(v).to_vec();
+                    let fan = self.fan_mut(v);
                     if let Err(i) = fan.binary_search(&id) {
                         fan.insert(i, id);
                     }
-                    self.fans.insert(v, fan.into());
                 }
             }
             if !self.wires.is_empty() {
@@ -556,9 +627,36 @@ impl<'a> EditableMesh<'a> {
                     self.wires.remove(&e);
                 }
             }
-            self.invalidate_connectivity();
+            if !new.is_empty() {
+                // Inserting corners preserves all former connections. When
+                // replacing a loop after attaching its children, each omitted
+                // vertex must still touch the replacement through a live face.
+                let joined = self.touched.is_none()
+                    && self.islands.get().is_some()
+                    && old.iter().all(|v| {
+                        new.contains(v)
+                            || self.incident_faces(*v).iter().any(|&f| {
+                                f != id
+                                    && self
+                                        .face_vertices(f)
+                                        .is_some_and(|ring| ring.iter().any(|x| new.contains(x)))
+                            })
+                    });
+                if joined {
+                    self.link_vertices(new);
+                } else {
+                    self.invalidate_connectivity();
+                }
+            }
         }
+        let deleted = face.is_none();
         self.store_face(id, face);
+        if deleted {
+            self.unlink_vertices(&old);
+        }
+        if self.flags.is_empty() && self.base.polygons().is_none() {
+            return Ok(());
+        }
         for e in loop_edges(&old) {
             if self.flags(e) != EdgeFlags::default() && !self.has_edge(e) {
                 self.set_flags(e, EdgeFlags::default());

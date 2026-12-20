@@ -154,6 +154,17 @@ pub struct ResourceDef {
     pub extensions: Extensions,
 }
 
+impl ResourceDef {
+    pub fn prefab(name: &str) -> Self {
+        Self {
+            kind: ResourceKind::Scene,
+            uri: format!("{name}.json"),
+            hash: None,
+            extensions: Default::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
@@ -347,9 +358,29 @@ pub struct InstanceDef {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PrefabOverride {
+    /// Relative placement path, scoped to the source scene.
+    pub target: String,
+    pub field: String,
+    pub value: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_hash: Option<ContentHash>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneReferenceDef {
-    #[serde(deserialize_with = "wire::id")]
+    #[serde(
+        default,
+        deserialize_with = "wire::id",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub resource: String,
+    /// Unpacked groups retain a local coordinate frame and editable scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<Box<SceneDocument>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<PrefabOverride>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail_tier: Option<DetailTier>,
     #[serde(skip_serializing_if = "Option::is_none")]

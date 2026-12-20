@@ -79,6 +79,8 @@ Check `passed` first. `counts` includes all codes. CLI diagnostics contain at mo
 
 ## Preview and compare
 
+For a preview-first session with the `load_preview` capability, start with `pk.inspect_asset("out/first", source="part.obj", views=["front","back"])`. File loading and GPU startup overlap. Continue with `pk.check_asset()` or request more views without a source. For review without rendering, keep the CPU-only `pk.load_asset(...)` path. [Session fields](features/load.md).
+
 Pass `params.preview` to the `inspect` job or keyword arguments to `inspect_asset`. [Example request](../examples/asset-review/inspect.json). Paths in CLI jobs are relative to the job file, or the current directory on stdin and in SDK calls.
 
 ```python

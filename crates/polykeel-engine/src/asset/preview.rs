@@ -148,6 +148,9 @@ impl Default for Preview {
 pub struct Captures {
     pub paths: Vec<PathBuf>,
     pub manifest: PathBuf,
+    /// Files reused byte-for-byte from this loaded asset. This counter is
+    /// kept out of the deterministic artifact manifest.
+    pub reused_images: usize,
     pub adapter: String,
     pub backend: String,
     pub warnings: BTreeSet<String>,
@@ -161,6 +164,15 @@ struct Frame<'a> {
 }
 
 impl Preview {
+    pub(super) fn queries(&self, a: &mut Asset) -> Result<Option<Arc<MeshBlas>>> {
+        let measure = self.measure_distance
+            || self
+                .views
+                .iter()
+                .any(|v| matches!(v,View::Camera(c) if c.ray_origin.is_some()));
+        measure.then(|| a.view_queries()).transpose()
+    }
+
     fn frames(&self, a: &Asset, blas: Option<&MeshBlas>) -> Result<Vec<Frame<'_>>> {
         let n = [
             self.views.len(),
@@ -200,23 +212,34 @@ impl Preview {
                         if focus.part.is_none() && focus.group.is_none() && focus.face.is_none() {
                             return Err(invalid("focus requires a part, group or face"));
                         }
-                        a.mesh()
-                            .indices
+                        // For an exact source face, avoid scanning the other
+                        // triangles. Labels are uniform within each source run.
+                        let matches = |s: &Surface| {
+                            focus.part.as_ref().is_none_or(|p| *p == s.part)
+                                && focus
+                                    .group
+                                    .as_ref()
+                                    .is_none_or(|g| Some(g) == s.group.as_ref())
+                        };
+                        let bounds = |t: &[u32; 3]| {
+                            Aabb3::from_points(&t.map(|v| a.mesh().positions[v as usize])).unwrap()
+                        };
+                        if let Some(face) = focus.face {
+                            return a
+                                .mesh()
+                                .indices
+                                .get(face)
+                                .filter(|_| matches(a.surface(face)))
+                                .map(bounds)
+                                .ok_or_else(|| invalid("focus matched no source triangles"));
+                        }
+                        a.source
+                            .layout
+                            .surfaces
                             .iter()
-                            .enumerate()
-                            .filter(|(i, _)| {
-                                let s = a.surface(*i);
-                                focus.part.as_ref().is_none_or(|p| *p == s.part)
-                                    && focus
-                                        .group
-                                        .as_ref()
-                                        .is_none_or(|g| Some(g) == s.group.as_ref())
-                                    && focus.face.is_none_or(|f| f == *i)
-                            })
-                            .map(|(_, t)| {
-                                Aabb3::from_points(&t.map(|v| a.mesh().positions[v as usize]))
-                                    .unwrap()
-                            })
+                            .filter(|s| matches(s))
+                            .flat_map(|s| &a.mesh().indices[s.first..s.first + s.triangles])
+                            .map(bounds)
                             .reduce(Aabb3::union)
                             .ok_or_else(|| invalid("focus matched no source triangles"))
                     })
@@ -330,24 +353,28 @@ impl Session {
             .asset
             .as_mut()
             .ok_or_else(|| invalid("load an asset first"))?;
-        let measure = preview.measure_distance
-            || preview
-                .views
-                .iter()
-                .any(|v| matches!(v,View::Camera(c) if c.ray_origin.is_some()));
-        let queries = measure.then(|| a.view_queries()).transpose()?;
-        let frames = preview.frames(a, queries.as_deref())?;
-        let use_maps = preview.modes.contains(&Mode::Material);
         if out.exists() {
             return Err(invalid("use a new preview directory"));
         }
+        let mut prepare = || {
+            let queries = preview.queries(a)?;
+            let frames = preview.frames(a, queries.as_deref())?;
+            a.prepare_batches()?;
+            Ok::<_, PolykeelError>((queries, frames))
+        };
+        let (queries, frames) = if self.renderer.is_some() {
+            prepare()?
+        } else {
+            let (prepared, renderer) = rayon::join(prepare, r::HeadlessRenderer::new);
+            let prepared = prepared?;
+            self.renderer = Some(renderer?);
+            prepared
+        };
+        let use_maps = preview.modes.contains(&Mode::Material);
         let parent = out
             .parent()
             .ok_or_else(|| invalid("missing preview directory"))?;
         fs::create_dir_all(parent).map_err(invalid)?;
-        if self.renderer.is_none() {
-            self.renderer = Some(r::HeadlessRenderer::new()?);
-        }
         let renderer = self.renderer.as_mut().unwrap();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let tmp = parent.join(format!(
@@ -360,10 +387,17 @@ impl Session {
             let mut captures = Captures {
                 paths: vec![],
                 manifest: out.join("captures.json"),
+                reused_images: 0,
                 adapter: renderer.adapter_info().name.clone(),
                 backend: format!("{:?}", renderer.adapter_info().backend),
                 warnings: a.source.layout.warnings.iter().cloned().collect(),
             };
+            let mut queue = frames::Queue::default();
+            // Only immutable, map-free subjects can reuse complete images.
+            // Mutable external textures, comparisons and overlays always go
+            // through the renderer, including texture metadata checks.
+            let reusable = !use_maps && preview.materials.is_empty() && preview.compare.is_empty();
+            let many = frames.len() * preview.modes.len() * preview.lights.len() > 1;
             let mut locks = vec![None; frames.len()];
             let mut measurements = vec![];
             let mut entries = vec![];
@@ -399,7 +433,22 @@ impl Session {
                         for (l, &light) in preview.lights.iter().enumerate() {
                             cfg.key_light = Some(light);
                             cfg.camera.locked = locks[view].clone();
-                            let capture = renderer.capture(&scene, &cfg)?;
+                            // Use a stable path for each output before scheduling compression.
+                            let suffix = format!("v{view:02}-m{m}-l{l}");
+                            let stem = format!("a{index}-{suffix}");
+                            let path = format!("{stem}.png");
+                            let key = (reusable && frame.reference.is_none()).then_some(&cfg);
+                            let async_png =
+                                many && preview.compare.is_empty() && frame.reference.is_none();
+                            let output = frames::Output {
+                                cache: &mut a.captures,
+                                key,
+                                path: Some(tmp.join(&path)),
+                                parallel: async_png,
+                            };
+                            let (capture, reused) =
+                                queue.capture(renderer, &scene, &cfg, output)?;
+                            captures.reused_images += usize::from(reused);
                             captures.warnings.extend(capture.warnings);
                             if locks[view].is_none() {
                                 if let Some(blas) = &queries {
@@ -418,18 +467,14 @@ impl Session {
                                 locks[view] = Some(capture.camera);
                             }
                             cfg.camera.locked = locks[view].clone();
-                            let suffix = format!("v{view:02}-m{m}-l{l}");
-                            let stem = format!("a{index}-{suffix}");
-                            let path = format!("{stem}.png");
                             let mut record = json!({"asset":index,"view":view,"name":frame.name,
                                 "mode":mode,"light":light,"size":[capture.width,capture.height],
                                 "samples":capture.samples,"path":path});
-                            fs::write(tmp.join(&path), &capture.png).map_err(invalid)?;
                             captures.paths.push(out.join(&path));
                             if index != 0 {
                                 let first = fs::read(tmp.join(format!("a0-{suffix}.png")))
                                     .map_err(invalid)?;
-                                let diff = r::diff_images(&first, &capture.png)?;
+                                let diff = r::diff_images(&first, capture.png.bytes()?)?;
                                 let name = format!("{stem}-diff.png");
                                 fs::write(tmp.join(&name), diff).map_err(invalid)?;
                                 captures.paths.push(out.join(&name));
@@ -441,7 +486,7 @@ impl Session {
                                     &scene,
                                     &cfg,
                                     base,
-                                    &capture.png,
+                                    capture.png.bytes()?,
                                 )?;
                                 let name = format!("{stem}-reference.png");
                                 fs::write(tmp.join(&name), image).map_err(invalid)?;
@@ -453,6 +498,7 @@ impl Session {
                     }
                 }
             }
+            queue.finish(&mut a.captures)?;
             fs::write(tmp.join("captures.json"),serde_json::to_vec_pretty(&json!({
                 "cameras":locks,"measurements":measurements,"captures":entries,"adapter":captures.adapter,"backend":captures.backend,
                 "warnings":captures.warnings

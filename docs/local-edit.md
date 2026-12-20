@@ -31,6 +31,8 @@ The same selectors and edits work on a regular scene. Use `part.subdivide_face(2
 
 ## Select by intent
 
+Use a geometric bounds predicate to select elements in part of a mesh. The optional `scope.bounds` instead filters parts whose overall box intersects a region, even if no vertex lies in that region. For example, `pk.select("mesh", dict(Sel.faces.indices(1, 0), scope={"bounds":{"min":[0,0,0],"max":[1,1,1]}}))` restricts the part and then picks the two named faces. Prepared indexed meshes reuse their vertex tree, including after moves and deletions. [Timing and scope example](../benchmarks/performance.md#whole-part-bounds).
+
 Combine predicates from the same domain with `&`, `|` and `~`. Apply `nearest` to the filtered set, optionally grow the chosen face, then check the final size with `expect(1)` or `expect(min=1, max=16)`. A missing seed and an empty hit list are different outcomes.
 
 | Intent | Example |

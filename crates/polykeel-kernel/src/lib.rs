@@ -230,7 +230,9 @@ fn subset(f: &PolyFace, order: &[usize]) -> PolyFace {
             .iter()
             .filter_map(|&i| f.corners.get(i).cloned())
             .collect(),
-        ..f.clone()
+        material_slot: f.material_slot.clone(),
+        face_group: f.face_group.clone(),
+        provenance: f.provenance,
     }
 }
 

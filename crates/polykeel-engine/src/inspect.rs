@@ -9,6 +9,7 @@ pub struct InspectResult {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
+    pub reused_images: usize,
     pub backend: String,
     pub adapter: String,
     pub cameras: Vec<r::CameraSnapshot>,
@@ -184,6 +185,12 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
     };
     let mut hits = vec![];
     match &req.target {
+        T::Path(path) => hits.push(whole(path)?),
+        T::Paths(paths) => {
+            for path in paths {
+                hits.push(whole(path)?);
+            }
+        }
         T::Parts(ids) => {
             for id in ids {
                 hits.push(whole(id.as_str())?)
@@ -774,6 +781,14 @@ impl Session {
         if views.is_empty() {
             return Err(invalid("empty view list"));
         }
+        // Scope to this exact request and the evaluated scene. Changes to
+        // check diagnostics, comparisons or mutable image inputs bypass reuse.
+        let request = (previous.is_none()
+            && current.diagnostics.is_empty()
+            && state.reference_images.is_empty())
+        .then(|| digest(&req))
+        .transpose()?;
+        let mut queue = frames::Queue::default();
         for (i, view) in views.iter().enumerate() {
             let mut before = None;
             let mut lock = None;
@@ -842,7 +857,28 @@ impl Session {
                     cfg.highlight_vertices.clear();
                     cfg.highlight_edges.clear();
                 }
-                let capture = renderer.capture(&scene, &cfg)?;
+                let key = request
+                    .filter(|_| {
+                        scene.ref_images.is_empty()
+                            && scene.overlays.is_empty()
+                            && scene.instances.iter().all(|instance| {
+                                let m = &instance.material;
+                                m.albedo_texture.is_none()
+                                    && m.normal_texture.is_none()
+                                    && m.roughness_texture.is_none()
+                                    && m.metallic_texture.is_none()
+                                    && m.ao_texture.is_none()
+                            })
+                    })
+                    .map(|hash| (s.revision, state.review_revision, hash.0, i));
+                let output = frames::Output {
+                    cache: &mut self.scene_frames,
+                    key: key.as_ref(),
+                    path: None,
+                    parallel: previous.is_none() && views.len() > 1,
+                };
+                let (capture, reused) = queue.capture(renderer, &scene, &cfg, output)?;
+                out.reused_images += usize::from(reused);
                 if req.lock_camera.unwrap_or(true) {
                     lock = Some(capture.camera.clone());
                 }
@@ -865,11 +901,13 @@ impl Session {
                 if kind == "inspect"
                     && let Some(index) = before
                 {
-                    let diff = r::diff_images(&files[index].3, &files.last().unwrap().3)?;
-                    files.push(("diff", s.revision, i, diff));
+                    let diff =
+                        r::diff_images(files[index].3.bytes()?, files.last().unwrap().3.bytes()?)?;
+                    files.push(("diff", s.revision, i, frames::Image::ready(diff)));
                 }
             }
         }
+        queue.finish(&mut self.scene_frames)?;
         if let Some(dir) = out_dir {
             fs::create_dir_all(dir).map_err(invalid)?;
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -881,7 +919,8 @@ impl Session {
             let write = || -> Result<()> {
                 for (kind, rev, i, png) in files {
                     let name = format!("{i}-{kind}.png");
-                    fs::write(temp.join(&name), &png).map_err(invalid)?;
+                    let png = png.bytes()?;
+                    fs::write(temp.join(&name), png).map_err(invalid)?;
                     let path = dest.join(name);
                     out.artifacts.push(ArtifactRef {
                         path: path.to_string_lossy().into_owned(),

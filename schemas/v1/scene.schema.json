@@ -1706,11 +1706,27 @@
     "DetailTier": {"type": "string", "enum": ["graybox", "rough", "detailed"]},
     "Variant": {"type": "string", "enum": ["default", "high", "low", "collision", "proxy"]},
     "WorkflowStage": {"type": "string", "enum": ["graybox", "rough", "overview", "detailed", "bake_handoff", "dressing"]},
+    "PrefabOverride": {
+      "type": "object",
+      "required": ["target", "field", "value"],
+      "properties": {
+        "target": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(/[A-Za-z_][A-Za-z0-9_.-]*)*$"},
+        "field": {"type": "string", "minLength": 1},
+        "value": {"not": {"type": "null"}},
+        "base_hash": {"type": "string", "pattern": "^blake3:[0-9a-f]{64}$"}
+      },
+      "additionalProperties": false
+    },
     "SceneReference": {
       "type": "object",
-      "required": ["resource"],
+      "oneOf": [
+        {"required": ["resource"], "not": {"required": ["local"]}},
+        {"required": ["local"], "not": {"anyOf": [{"required": ["resource"]}, {"required": ["overrides"]}]}}
+      ],
       "properties": {
         "resource": {"$ref": "#/$defs/Id"},
+        "local": {"$ref": "#"},
+        "overrides": {"type": "array", "items": {"$ref": "#/$defs/PrefabOverride"}},
         "detail_tier": {"$ref": "#/$defs/DetailTier"},
         "variant": {"$ref": "#/$defs/Variant"},
         "active_layers": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},

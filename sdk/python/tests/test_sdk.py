@@ -69,6 +69,39 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(struct.unpack(">II", data[16:24]), (w, h))
         return path
 
+    def test_scene_captures_track_prefab_and_session_lifetime(self):
+        scene = SDK.parents[1] / "examples/nested-prefabs/scene.json"
+        targets = ["east/post/shaft", "west/post/shaft", "solo/shaft"]
+        with PolykeelSession(artifact_dir=self.dir) as pk:
+            def shots(expected):
+                result = pk.inspect(target=targets, views=["front", "right", "iso_fr"],
+                                    preset="quick384")
+                self.assertEqual(result["reused_images"], expected)
+                self.assertEqual(len(result["paths"]), 3)
+                return [Path(p).read_bytes() for p in result["paths"]]
+
+            pk.load_path(scene)
+            original = shots(0)
+            self.assertEqual(shots(3), original)
+            single = pk.capture(targets[0], "front", isolate=True)
+            self.assertEqual(single["drawn_instances"], [targets[0]])
+            for bad in ["east//shaft", "east/../shaft", "east/post/missing",
+                        [targets[0], targets[0]], [targets[0], "east/"]]:
+                with self.assertRaises(PolykeelError):
+                    pk.capture(bad, "front")
+            self.assertEqual(shots(3), original)
+            pk.override(targets[0], translation=[0, 1, 0])
+            changed = shots(0)
+            self.assertNotEqual(changed, original)
+            self.assertEqual(shots(3), changed)
+            pk.revert_override(targets[0], "translation")
+            self.assertEqual(shots(0), original)
+            pk.load_path(scene)
+            self.assertTrue(pk.status()["gpu_initialized"])
+            self.assertEqual(shots(0), original)
+            pk.close_scene()
+            self.assertFalse(pk.status()["gpu_initialized"])
+
     def test_model_review_export(self):
         s = SceneBuilder("Assembly")
         s.material("brass", [0.88, 0.52, 0.12], metallic=.7, roughness=.35)

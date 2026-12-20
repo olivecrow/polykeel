@@ -31,6 +31,88 @@ class AssetPreview(FileCase):
         self.pk.load_asset(path)
         return path
 
+    def test_combined_load_and_capture_is_atomic(self):
+        config = dict(views=["front", "back"], size=[112, 96])
+        data = {"positions": [[0,0,0], [1,0,0], [0,1,0]], "triangles": [[0,1,2]]}
+        self.assertIn("load_preview", self.pk.describe()["capabilities"])
+        before = self.pk._seq
+        first = self.pk.inspect_asset(self.out/"first", source=data, **config)
+        self.assertEqual(self.pk._seq, before + 1)
+        self.assertEqual(self.pk.revision, 1)
+        self.assertEqual(self.pk.scene_id, "asset")
+        self.assertEqual(first["reused_images"], 0)
+        self.assertEqual(len(first["paths"]), 2)
+        face = self.pk.asset_faces(0)
+        for options in (dict(source="missing-asset.obj"), dict(source=data, views=[])):
+            with self.assertRaises(pk.PolykeelError):
+                self.pk.inspect_asset(self.out/"bad", **options)
+            self.assertFalse((self.out/"bad").exists())
+            self.assertEqual(self.pk.revision, 1)
+            self.assertEqual(self.pk.asset_faces(0), face)
+        for fields in (dict(asset=data, preview=config), dict(asset=data, out_dir=self.out/"bad"),
+                       dict(asset=data, preview=config, out_dir=self.out/"bad",
+                            replace=True, base_revision=0)):
+            with self.assertRaises(pk.PolykeelError):
+                self.pk._rpc("load", **fields)
+        self.assertFalse((self.out/"bad").exists())
+        repeat = self.pk.inspect_asset(self.out/"again", **config)
+        self.assertEqual(repeat["reused_images"], 2)
+        self.assertEqual([Path(p).read_bytes() for p in first["paths"]],
+                         [Path(p).read_bytes() for p in repeat["paths"]])
+        replacement = self.pk.inspect_asset(self.out/"next", source=data, **config)
+        self.assertEqual(self.pk.revision, 2)
+        self.assertEqual(replacement["reused_images"], 0)
+        self.assertEqual(self.pk.asset_faces(0), face)
+        self.pk.close_scene()
+        self.assertFalse(self.pk.describe()["gpu_initialized"])
+        with self.assertRaises(pk.PolykeelError):
+            self.pk.inspect_asset(self.out/"bad", source=data, views=[])
+        self.assertFalse(self.pk.describe()["gpu_initialized"])
+        self.assertFalse((self.out/"bad").exists())
+
+    def test_preview_evicts_the_oldest_image_and_rewrites_files(self):
+        self.cube()
+        lights = [[i + 1., 1., .5] for i in range(33)]
+        def capture(name, directions):
+            return self.pk.inspect_asset(self.out/name, views=["front"], size=[96, 80],
+                                         modes=["clay"], lights=directions)
+        batch = capture("many", lights)
+        self.assertEqual(len(batch["paths"]), 33)
+        self.assertEqual(batch["reused_images"], 0)
+        # First and last share the same camera lock as in the 33-image request.
+        endpoints = capture("ends", [lights[0], lights[-1]])
+        self.assertEqual(endpoints["reused_images"], 1)
+        for i in (0, -1):
+            self.assertEqual(Path(batch["paths"][i]).read_bytes(),
+                             Path(endpoints["paths"][i]).read_bytes())
+        self.assertEqual(capture("again", lights[:1])["reused_images"], 1)
+
+    def test_preview_reuse_is_scoped_to_input_camera_and_lighting(self):
+        path = self.cube()
+        def capture(label, expected, **changes):
+            params = dict(views=["front", "back"], size=[96, 80],
+                          modes=["clay", "wireframe"], lights=[[1., 1., 1.]])
+            params.update(changes)
+            out = self.pk.inspect_asset(self.out/label, **params)
+            self.assertEqual(out["reused_images"], expected)
+            return Path(out["manifest"]).read_bytes(), [Path(p).read_bytes() for p in out["paths"]]
+
+        original = capture("fresh", 0)
+        self.assertEqual(capture("repeat", 4), original)
+        self.assertNotEqual(capture("light", 0, lights=[[-1, 0, .1]])[1][0], original[1][0])
+        self.assertNotEqual(capture("turn", 2, views=["front", "left"])[0], original[0])
+        capture("resized", 0, size=[100, 76])
+        capture("fov", 0, fov_deg=37)
+        capture("material", 0, modes=["material"])
+        capture("material2", 0, modes=["material"])
+        capture("compare", 0, compare=[path])
+        self.assertEqual(capture("again", 4), original)
+        self.pk.load_asset(path)
+        self.assertEqual(capture("reload", 0), original)
+        self.pk.load_asset({"positions": [[0,0,0], [1,0,0], [0,1,0]],
+                            "triangles": [[0,1,2]]})
+        self.assertNotEqual(capture("new", 0)[1], original[1])
+
     def test_cameras_lights_modes_and_comparisons(self):
         subject = self.cube()
         config = dict(views=[dict(direction="front", focus=dict(part="block"),

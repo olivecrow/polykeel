@@ -347,3 +347,12 @@ pub fn run() -> ExitCode {
     }
     ExitCode::from(status)
 }
+
+pub(crate) fn save_scene(
+    session: &polykeel_engine::Session,
+    path: &std::path::Path,
+) -> crate::Result<Vec<String>> {
+    Stage::save_scene(session, path).map_err(|e| {
+        crate::Error::params(e.details["message"].as_str().unwrap_or("scene save failed"))
+    })
+}

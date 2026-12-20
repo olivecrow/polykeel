@@ -457,7 +457,8 @@
       "oneOf": [
         {"$ref": "#/$defs/SnapshotTarget"},
         {"$ref": "#/$defs/ElementRef"},
-        {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/[A-Za-z_][A-Za-z0-9_.-]*)+$"},
+        {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/[A-Za-z_][A-Za-z0-9_.-]*)*$"}, "minItems": 1, "uniqueItems": true},
         {"$ref": "#/$defs/Selector"},
         {"$ref": "#/$defs/AnchorRef"},
         {"$ref": "#/$defs/Bounds"},

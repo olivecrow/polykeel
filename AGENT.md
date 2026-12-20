@@ -8,7 +8,7 @@ Run `polykeel describe --json` once per build. Check `version`, `sdk_revision`, 
 
 Require `check_asset` and `inspect_asset`. Run `polykeel check --request examples/asset-review/check.json --json`. For one OBJ, GLB or indexed JSON, set `inputs.asset` to its path and start with `params:{}`. Use `inspect` with `params:{"preview":{"views":["front","back","right","iso_fr"]}}` and a fresh `output_dir`.
 
-For repeated work, put `sdk/python` on `PYTHONPATH` and keep one terminal session.
+For repeated work, put `sdk/python` on `PYTHONPATH` and keep one session. Send views together. With `session.load_preview`, combine the first load and capture via `pk.inspect_asset("first", source="model.obj", views=["front","back"])`. Reuse the loaded mesh and group related edits into one commit.
 
 ```python
 from polykeel import PolykeelSession
@@ -21,6 +21,10 @@ with PolykeelSession() as pk:
 
 [Declare expected shells and joint bounds, inspect specific faces or compare materials](docs/asset-review.md). Preserve strict defaults until the design explains a finding. Use `check_glb(path)` for the [flat export contract](examples/file-check/README.md).
 
+## Reuse a scene
+
+Require `nested_prefabs`. Preview `polykeel patch --request examples/nested-prefabs/lift.json --json`. With a loaded session, use `pk.override("east/post/shaft", translation=[0,1,0])`, `pk.list_overrides()` and `pk.save_scene("edited")`. [Choose an Apply target, revert or unpack](docs/features/nested_prefabs.md).
+
 ## Build and edit
 
 Save `lamp.json` at the package root. Run `polykeel check --request lamp.json --json`.
@@ -30,3 +34,5 @@ Save `lamp.json` at the package root. Run `polykeel check --request lamp.json --
 ```
 
 Require exit 0 and `passed:true`. Exit 3 means failed checks or a rejected edit, 2 means fix the request, 1 means execution failed. Read `error.code` or `diagnostics`. Use `patch` with `dry_run:true`, check `would_apply` and group related edits. [Modeling calls](docs/operations.md) · [Local edits](docs/local-edit.md) · [Session protocol](docs/agent-use.md#reuse-a-session)
+
+For a bake receiver, export the final triangulated LOD0. Preserve part IDs, pivots, material indices, UV corners and split normals. Check the exported file and record its revision and tangent convention. Keep any projection sources separate.

@@ -27,6 +27,7 @@ pub(crate) struct Asset {
     facts: Option<Facts>,
     view_blas: Option<Arc<MeshBlas>>,
     batches: Option<Vec<preview::Batch>>,
+    captures: frames::Frames,
 }
 
 impl Asset {
@@ -137,6 +138,69 @@ impl Session {
         self.asset.is_some()
     }
 
+    /// A file inspect needs both the device and the subject. Stage them
+    /// independently; failed reads and unavailable GPUs leave the caller intact.
+    pub fn load_for_inspection(&mut self, input: Input, preview: &Preview) -> Result<LoadResult> {
+        self.check_replace(false, None)?;
+        if self.renderer.is_some() {
+            return self.load_asset(input, false, None);
+        }
+        let revision = self.revision;
+        let (loaded, renderer) = rayon::join(
+            || {
+                let mut staged = Session {
+                    revision,
+                    ..Self::default()
+                };
+                let info = staged.load_asset(input, false, None)?;
+                let a = staged.asset.as_mut().unwrap();
+                preview.queries(a)?;
+                a.prepare_batches()?;
+                Ok::<_, PolykeelError>((staged, info))
+            },
+            polykeel_render::HeadlessRenderer::new,
+        );
+        let (mut staged, info) = loaded?;
+        staged.renderer = Some(renderer?);
+        *self = staged;
+        Ok(info)
+    }
+
+    /// Publish a new subject only after its first set of images has been
+    /// published. A failed preview must keep the old revision and geometry.
+    pub fn inspect_source(
+        &mut self,
+        input: Input,
+        replace: bool,
+        base_revision: Option<Revision>,
+        preview: Preview,
+        base: &Path,
+        out: &Path,
+    ) -> Result<(LoadResult, Captures)> {
+        self.check_replace(replace, base_revision)?;
+        if out.exists() {
+            return Err(invalid("use a new preview directory"));
+        }
+        let had_device = self.renderer.is_some();
+        let mut staged = Self {
+            revision: self.revision,
+            renderer: self.renderer.take(),
+            ..Self::default()
+        };
+        let result = staged
+            .load_for_inspection(input, &preview)
+            .and_then(|info| {
+                let captures = staged.inspect_asset(preview, base, out)?;
+                Ok((info, captures))
+            });
+        if result.is_ok() {
+            *self = staged;
+        } else if had_device {
+            self.renderer = staged.renderer;
+        }
+        result
+    }
+
     pub fn load_asset(
         &mut self,
         input: Input,
@@ -167,9 +231,7 @@ impl Session {
             return Err(invalid("incomplete source surface map"));
         }
         let revision = Revision(self.revision.0 + 1);
-        let renderer = self.renderer.take();
-        self.close_scene();
-        self.renderer = renderer;
+        self.replace_subject();
         self.revision = revision;
         self.asset = Some(Asset {
             source,
@@ -177,6 +239,7 @@ impl Session {
             facts: None,
             view_blas: None,
             batches: None,
+            captures: Default::default(),
         });
         self.last = Some(summary);
         Ok(LoadResult {

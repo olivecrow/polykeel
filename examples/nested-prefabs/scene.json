@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "scene_id": "Court",
+  "nodes": {},
+  "parts": {},
+  "resources": {
+    "bay": {"kind": "scene", "uri": "modules/bay.json"},
+    "single": {"kind": "scene", "uri": "modules/pillar.json"}
+  },
+  "references": {
+    "east": {"resource": "bay", "transform": {"translation": [6, 0, 0]}},
+    "west": {"resource": "bay", "transform": {"translation": [-6, 0, 0]}},
+    "solo": {"resource": "single"}
+  }
+}

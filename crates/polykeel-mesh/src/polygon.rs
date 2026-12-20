@@ -394,7 +394,7 @@ impl PolyMesh {
         let tolerance =
             Tolerance::default().at(Aabb3::from_points(&self.vertices).map_or(0., Aabb3::diagonal));
         let mut offset = 0;
-        let mut triangles = Vec::new();
+        let mut triangles = smallvec::SmallVec::<[[usize; 3]; 4]>::new();
         for (face_index, face) in self.faces.iter().enumerate() {
             face.check_indices(self.vertices.len())
                 .map_err(at_face(face_index))?;
@@ -403,8 +403,14 @@ impl PolyMesh {
                 .map_err(at_face(face_index))?
                 .normalize();
             let n = face.vertices.len();
-            triangulate(&self.vertices, face, normal, tolerance, &mut triangles)
-                .map_err(at_face(face_index))?;
+            triangulate(
+                &self.vertices,
+                &face.vertices,
+                normal,
+                tolerance,
+                &mut triangles,
+            )
+            .map_err(at_face(face_index))?;
             for &corners in &triangles {
                 let indices = corners.map(|j| face.vertices[j]);
                 validate_triangle(
@@ -478,22 +484,37 @@ pub fn validate_triangle(
     Ok(())
 }
 
+/// Validate a standalone, attribute-free transition quad with the same
+/// polygon checks and ear order as export, without materializing its streams.
+pub fn validate_quad(points: [DVec3; 4], tolerance: f64) -> Result<()> {
+    let ids = [0, 1, 2, 3];
+    let normal = area_vector(&ids, |i| points[i as usize])
+        .try_normalize()
+        .ok_or(InvalidGeometry("degenerate quad"))?;
+    let mut triangles = smallvec::SmallVec::new();
+    triangulate(&points, &ids, normal, tolerance, &mut triangles)?;
+    for (i, corners) in triangles.into_iter().enumerate() {
+        validate_triangle(corners.map(|j| points[j]), tolerance, 0, i)?;
+    }
+    Ok(())
+}
+
 fn triangulate(
     points: &[DVec3],
-    face: &PolyFace,
+    vertices: &[u32],
     normal: DVec3,
     tol: f64,
-    out: &mut Vec<[usize; 3]>,
+    out: &mut smallvec::SmallVec<[[usize; 3]; 4]>,
 ) -> Result<()> {
     out.clear();
-    if face.vertices.len() == 3 {
+    if vertices.len() == 3 {
         out.push([0, 1, 2]);
         return Ok(());
     }
     let axis = normal.abs().max_position();
-    let origin = points[face.vertices[0] as usize];
-    let mut ring = Vec::with_capacity(face.vertices.len());
-    for &v in &face.vertices {
+    let origin = points[vertices[0] as usize];
+    let mut ring = smallvec::SmallVec::<[DVec2; 8]>::with_capacity(vertices.len());
+    for &v in vertices {
         let p = points[v as usize] - origin;
         let distance = p.dot(normal).abs();
         if distance > tol {
@@ -514,7 +535,7 @@ fn triangulate(
     // projection, twice the area scales by the dominant normal component.
     // Skip flat ears and keep every boundary point on a proposed diagonal.
     let projected = tol * normal[axis].abs();
-    let mut remaining: Vec<_> = (0..ring.len()).collect();
+    let mut remaining: smallvec::SmallVec<[usize; 8]> = (0..ring.len()).collect();
     // Remaining indices stay sorted, so ties favor the earliest source corner.
     while remaining.len() > 3 {
         let n = remaining.len();

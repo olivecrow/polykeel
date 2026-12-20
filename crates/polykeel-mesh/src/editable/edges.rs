@@ -43,6 +43,9 @@ pub(super) struct EdgeTable {
     pub(super) keys: Vec<Edge>,
     pub(super) boundary: Vec<u32>,
     properties: BlockTree<EdgeRange>,
+    // Parallel strips may end in a partial block. Consecutive offsets
+    // preserve exact property ranges and deterministic global edge IDs.
+    block_offsets: Vec<u32>,
 }
 
 impl Base<'_> {
@@ -53,34 +56,72 @@ impl Base<'_> {
     pub(super) fn edge_table(&self) -> &EdgeTable {
         self.edges.get_or_init(|| {
             let adj = self.incidence();
-            let mut keys = Vec::with_capacity(
-                adj.faces.len() / 2 + adj.faces.len() / 64 + self.wires.len() + 16,
-            );
+            use rayon::prelude::*;
             let positions = self.positions();
-            let mut blocks = Vec::<EdgeRange>::new();
-            let mut boundary = Vec::new();
-            ordered_edges(
-                0..positions.len() as u32,
-                |v| adj.fan(v),
-                |f| self.vertices(f),
-                |v| positions[v as usize],
-                &self.wires,
-                |edge, open, range| {
-                    if open {
-                        boundary.push(keys.len() as u32);
+            let build = |vertices: std::ops::Range<u32>| {
+                let mut keys = Vec::with_capacity(vertices.len().saturating_mul(3));
+                let mut blocks = Vec::<EdgeRange>::new();
+                let mut boundary = Vec::new();
+                ordered_edges(
+                    vertices,
+                    |v| adj.fan(v),
+                    |f| self.vertices(f),
+                    |v| positions[v as usize],
+                    &self.wires,
+                    |edge, open, range| {
+                        if open {
+                            boundary.push(keys.len() as u32);
+                        }
+                        if keys.len().is_multiple_of(BLOCK) {
+                            blocks.push(range);
+                        } else {
+                            let block = blocks.last_mut().unwrap();
+                            *block = block.union(range);
+                        }
+                        keys.push(edge);
+                    },
+                );
+                (keys, boundary, blocks)
+            };
+            let n = positions.len() as u32;
+            let mut offsets = vec![];
+            let (keys, boundary, blocks) = if n < 131_072 {
+                let result = build(0..n);
+                offsets.extend((0..result.0.len() as u32).step_by(BLOCK));
+                result
+            } else {
+                let mut keys = Vec::with_capacity(
+                    adj.faces.len() / 2 + adj.faces.len() / 64 + self.wires.len() + 16,
+                );
+                let mut boundary = Vec::new();
+                let mut blocks = Vec::new();
+                // Thread-local strips own consecutive first endpoints. Merge
+                // in order and bound scratch even on very large surfaces.
+                const STRIP: u32 = 32_768;
+                for start in (0..n).step_by(STRIP as usize * 32) {
+                    let count = (n - start).div_ceil(STRIP).min(32);
+                    let bands: Vec<_> = (0..count)
+                        .into_par_iter()
+                        .map(|i| {
+                            let from = start + i * STRIP;
+                            build(from..from.saturating_add(STRIP).min(n))
+                        })
+                        .collect();
+                    for (part, open, ranges) in bands {
+                        let first = keys.len() as u32;
+                        offsets.extend((0..part.len() as u32).step_by(BLOCK).map(|j| first + j));
+                        blocks.extend(ranges);
+                        boundary.extend(open.into_iter().map(|j| first + j));
+                        keys.extend_from_slice(&part);
                     }
-                    if keys.len().is_multiple_of(BLOCK) {
-                        blocks.push(range);
-                    } else {
-                        let block = blocks.last_mut().unwrap();
-                        *block = block.union(range);
-                    }
-                    keys.push(edge);
-                },
-            );
+                }
+                (keys, boundary, blocks)
+            };
+            offsets.push(keys.len() as u32);
             EdgeTable {
                 keys,
                 boundary,
+                block_offsets: offsets,
                 properties: BlockTree::new(blocks, EdgeRange::union),
             }
         })
@@ -132,6 +173,18 @@ fn ordered_edges<'a>(
 }
 
 fn surface_neighbors(ids: &[u32], v: u32, mut emit: impl FnMut(u32)) {
+    if let &[a, b, c] = ids {
+        let (prev, next) = if v == a {
+            (c, b)
+        } else if v == b {
+            (a, c)
+        } else {
+            (b, a)
+        };
+        emit(prev);
+        emit(next);
+        return;
+    }
     let i = ids.iter().position(|&u| u == v).unwrap();
     emit(ids[(i + ids.len() - 1) % ids.len()]);
     emit(ids[(i + 1) % ids.len()]);
@@ -321,14 +374,15 @@ impl EditableMesh<'_> {
         // A broad length range plus nearest() should go straight to the BVH.
         let mut blocks = vec![];
         if !table.properties.visit(&accept, |i| {
-            blocks.push(i * BLOCK);
+            blocks.push(i);
             blocks.len() <= properties::MAX_PLAN / BLOCK
         }) {
             return None;
         }
         let mut hits = Vec::with_capacity(blocks.len() * BLOCK);
-        for start in blocks {
-            let end = (start + BLOCK).min(table.keys.len());
+        for i in blocks {
+            let start = table.block_offsets[i] as usize;
+            let end = table.block_offsets[i + 1] as usize;
             if self.order().is_empty() {
                 hits.extend(start as u32..end as u32);
             } else {

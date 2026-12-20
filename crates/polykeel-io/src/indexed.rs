@@ -6,59 +6,65 @@ use polykeel_mesh::{Edge, TriMesh};
 use serde::{Deserialize, Serialize};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
-use std::{
-    fs::File,
-    io::{BufReader, Read},
-    path::Path,
-};
+use std::{fs::File, io::Read, path::Path};
 
-fn records<T, const N: usize>(path: &Path, convert: impl Fn(&[u8; N]) -> T) -> Result<Vec<T>> {
-    let file = File::open(path).map_err(invalid)?;
+// Read into the typed destination. Pod guarantees that every bit pattern is
+// valid. Numeric, index and geometry checks still run on publication.
+fn records<T: bytemuck::Pod>(path: &Path) -> Result<Vec<T>> {
+    let mut file = File::open(path).map_err(invalid)?;
     let size = file.metadata().map_err(invalid)?.len();
-    if !size.is_multiple_of(N as u64) || size / (N as u64) > u32::MAX as u64 {
+    let width = std::mem::size_of::<T>() as u64;
+    if !size.is_multiple_of(width) || size / width > u32::MAX as u64 {
         return Err(invalid(format!(
-            "invalid {N}-byte record count in {}",
+            "invalid {width}-byte record count in {}",
             path.display()
         )));
     }
-    let n = (size / (N as u64)) as usize;
-    let mut input = BufReader::with_capacity(1024 * 1024, file);
-    let mut result = vec![];
+    let n = (size / width) as usize;
+    let mut result = Vec::new();
     result.try_reserve_exact(n).map_err(invalid)?;
-    let mut data = [0; N];
-    for _ in 0..n {
-        input.read_exact(&mut data).map_err(invalid)?;
-        result.push(convert(&data));
+    result.resize(n, T::zeroed());
+    for block in bytemuck::cast_slice_mut(&mut result).chunks_mut(4 * 1024 * 1024) {
+        file.read_exact(block).map_err(invalid)?;
     }
-    if input.read(&mut [0]).map_err(invalid)? != 0 {
+    if file.read(&mut [0]).map_err(invalid)? != 0 {
         return Err(invalid("input grew during read"));
     }
     Ok(result)
 }
 
 pub fn read_indexed_mesh(positions: &Path, triangles: &Path) -> Result<TriMesh> {
-    let positions = records::<_, 24>(positions, |bytes| {
-        DVec3::from_array(std::array::from_fn(|i| {
-            f64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap())
-        }))
-    })?;
-    let indices = records::<_, 12>(triangles, |bytes| {
-        std::array::from_fn(|i| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()))
-    })?;
-    Ok(TriMesh {
-        positions,
-        indices,
+    let read_pos = || records::<DVec3>(positions);
+    let read_tri = || records::<[u32; 3]>(triangles);
+    let (positions, indices) = if positions.metadata().is_ok_and(|m| m.len() >= 4 << 20) {
+        rayon::join(read_pos, read_tri)
+    } else {
+        (read_pos(), read_tri())
+    };
+    let mut mesh = TriMesh {
+        positions: positions?,
+        indices: indices?,
         ..Default::default()
-    })
+    };
+    if cfg!(target_endian = "big") {
+        for p in &mut mesh.positions {
+            *p = DVec3::from_array(
+                p.to_array()
+                    .map(|x| f64::from_bits(x.to_bits().swap_bytes())),
+            );
+        }
+        for t in &mut mesh.indices {
+            *t = t.map(u32::from_le);
+        }
+    }
+    Ok(mesh)
 }
 
 pub fn read_indexed_edges(path: &Path) -> Result<Vec<Edge>> {
-    records::<_, 8>(path, |bytes| {
-        (
-            u32::from_le_bytes(bytes[..4].try_into().unwrap()),
-            u32::from_le_bytes(bytes[4..].try_into().unwrap()),
-        )
-    })
+    Ok(records::<[u32; 2]>(path)?
+        .into_iter()
+        .map(|[a, b]| (u32::from_le(a), u32::from_le(b)))
+        .collect())
 }
 
 #[derive(Serialize, Deserialize, Debug)]

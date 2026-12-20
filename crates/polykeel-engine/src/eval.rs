@@ -6,6 +6,8 @@ use polykeel_mesh::{AnchorPose as Pose, ExternalUvStream};
 pub(crate) struct Inputs {
     pub base: PathBuf,
     pub files: BTreeMap<PathBuf, Arc<[u8]>>,
+    // Keep pending writes separate from caller-registered, read-only inputs.
+    pub sources: BTreeMap<PathBuf, prefab::SourceEdit>,
     pub revision: Revision,
     pub profile: Option<CheckpointProfile>,
 }
@@ -25,6 +27,13 @@ impl Settings {
                     && active.is_none_or(|list| list.contains(id))
                     && l.detail_tier.zip(self.tier).is_none_or(|(l, t)| l <= t)
             })
+    }
+    fn from_reference(r: &SceneReferenceDef) -> Self {
+        Self {
+            variant: r.variant,
+            tier: r.detail_tier,
+            layers: r.active_layers.clone(),
+        }
     }
     fn part(&self, doc: &SceneDocument, id: &PartId, p: &PartDef) -> Option<PartDef> {
         if !self.enabled(doc, |l| l.parts.iter().flatten().any(|v| v == id))
@@ -790,7 +799,7 @@ impl Inputs {
             copies: BTreeMap::new(),
             prefix: false,
         };
-        let world = build.world(&mut refs)?;
+        let world = build.world(&mut refs, &mut BTreeMap::new())?;
         for p in world.parts.values() {
             s.total_vertices += p.mesh.positions.len();
             s.total_triangles += p.mesh.indices.len();
@@ -959,7 +968,11 @@ impl Build<'_> {
         Ok(world)
     }
 
-    fn world(&mut self, stack: &mut Vec<PathBuf>) -> Result<WorldAssembly> {
+    fn world(
+        &mut self,
+        stack: &mut Vec<PathBuf>,
+        sources: &mut BTreeMap<PathBuf, (ContentHash, Arc<[u8]>)>,
+    ) -> Result<WorldAssembly> {
         let doc = self.doc;
         self.resolve_edit_poses()?;
         let mut world = self.assemble()?;
@@ -974,6 +987,14 @@ impl Build<'_> {
         }
         let mut used = BTreeSet::new();
         let mut supports = vec![];
+        // Share only within this invocation. A new build still observes disk
+        // changes, and recursion checks always use the same active ancestry.
+        let mut paths = BTreeMap::<&str, PathBuf>::new();
+        let mut repeated = BTreeMap::<ContentHash, WorldAssembly>::new();
+        let mut remaining = BTreeMap::<&str, usize>::new();
+        for r in doc.references.values().filter(|r| r.local.is_none()) {
+            *remaining.entry(&r.resource).or_default() += 1;
+        }
         for (id, r) in &doc.references {
             if !self
                 .settings
@@ -981,53 +1002,99 @@ impl Build<'_> {
             {
                 continue;
             }
-            let res = resource(doc, &r.resource)?;
-            let path = self.base.join(&res.uri);
-            let path = path.canonicalize().unwrap_or(path);
-            if stack.contains(&path) || stack.len() >= 64 {
+            let settings = Settings::from_reference(r);
+            let (path, base, content, bytes) = if let Some(local) = &r.local {
+                (PathBuf::new(), self.base, digest(local)?, None)
+            } else {
+                let res = resource(doc, &r.resource)?;
+                let path = paths
+                    .entry(&res.uri)
+                    .or_insert_with(|| prefab::resolve(self.base, &res.uri))
+                    .clone();
+                if !sources.contains_key(&path) {
+                    let bytes = prefab::bytes(self.inputs, &path)?;
+                    sources.insert(path.clone(), (ContentHash::from_bytes(&bytes), bytes));
+                }
+                let (h, data) = &sources[&path];
+                if res.hash.is_some_and(|expected| expected != *h) {
+                    return Err(invalid(format!("resource digest mismatch: {}", res.uri)));
+                }
+                (path, self.base, *h, Some(data.clone()))
+            };
+            if (!path.as_os_str().is_empty() && stack.contains(&path)) || stack.len() >= 64 {
                 return Err(error(
                     DiagnosticCode::SceneReferenceCycle,
                     format!("{stack:?} -> {}", path.display()),
                 ));
             }
             stack.push(path.clone());
-            let data = if let Some(bytes) = self.inputs.files.get(&path) {
-                bytes.clone()
-            } else {
-                Arc::from(read(&path)?)
-            };
-            let settings = Settings {
-                variant: r.variant,
-                tier: r.detail_tier,
-                layers: r.active_layers.clone(),
-            };
-            let hash = digest(&(&path, checked_hash(&data, res)?, &settings))?;
+            let base = path.parent().unwrap_or(base);
+            let origin = digest(&(&path, r.local.as_ref().map(|_| id), &settings))?;
+            let hash = digest(&(origin, content, &r.overrides))?;
             used.insert(hash);
-            let (child, mut cache) = if let Some((d, c)) = self.cache.refs.get(&hash) {
+            let reuse = remaining.get_mut(r.resource.as_str()).is_some_and(|n| {
+                *n -= 1;
+                *n != 0
+            });
+            let sub = if let Some(shared) = repeated.get(&hash) {
                 self.summary.cached_references.push(id.to_string());
-                (d.clone(), (**c).clone())
+                shared.clone()
             } else {
-                let d = SceneDocument::parse_json(std::str::from_utf8(&data).map_err(invalid)?)?;
-                d.validate_references()?;
-                self.summary.recomputed_references.push(id.to_string());
-                (Arc::new(d), Cache::default())
+                let (child, mut cache) = if let Some((d, c)) = self.cache.refs.get(&hash) {
+                    self.summary.cached_references.push(id.to_string());
+                    (d.clone(), (**c).clone())
+                } else {
+                    let mut d = match bytes {
+                        Some(data) => {
+                            SceneDocument::parse_json(std::str::from_utf8(&data).map_err(invalid)?)?
+                        }
+                        None => *r.local.clone().unwrap(),
+                    };
+                    for item in &r.overrides {
+                        prefab::overlay(&mut d, item, r.variant)?;
+                    }
+                    for layer in r.active_layers.iter().flatten() {
+                        if !d.layers.contains_key(layer) {
+                            return Err(invalid(format!(
+                                "unknown layer {layer} on reference {id}"
+                            )));
+                        }
+                    }
+                    d.validate_references()?;
+                    self.summary.recomputed_references.push(id.to_string());
+                    // Inputs and modifier stages are content keyed. Seed changed
+                    // placements from the same source, even across a changed override.
+                    let seed = self
+                        .cache
+                        .ref_origins
+                        .get(&origin)
+                        .and_then(|h| self.cache.refs.get(h))
+                        .map(|(_, c)| (**c).clone())
+                        .unwrap_or_default();
+                    (Arc::new(d), seed)
+                };
+                self.cache.ref_origins.insert(origin, hash);
+                let sub = Build {
+                    doc: &child,
+                    base,
+                    inputs: self.inputs,
+                    cache: &mut cache,
+                    summary: self.summary,
+                    settings: &settings,
+                    done: BTreeSet::new(),
+                    parts: BTreeSet::new(),
+                    stages: BTreeSet::new(),
+                    poses: BTreeMap::new(),
+                    copies: BTreeMap::new(),
+                    prefix: false,
+                }
+                .world(stack, sources)?;
+                self.cache.refs.insert(hash, (child, Arc::new(cache)));
+                if reuse && r.overrides.is_empty() {
+                    repeated.insert(hash, sub.clone());
+                }
+                sub
             };
-            let sub = Build {
-                doc: &child,
-                base: path.parent().unwrap_or(self.base),
-                inputs: self.inputs,
-                cache: &mut cache,
-                summary: self.summary,
-                settings: &settings,
-                done: BTreeSet::new(),
-                parts: BTreeSet::new(),
-                stages: BTreeSet::new(),
-                poses: BTreeMap::new(),
-                copies: BTreeMap::new(),
-                prefix: false,
-            }
-            .world(stack)?;
-            self.cache.refs.insert(hash, (child, Arc::new(cache)));
             stack.pop();
             world.preview_only |= sub.preview_only;
             let mut remap = BTreeMap::new();
@@ -1069,6 +1136,7 @@ impl Build<'_> {
             }
         }
         self.cache.refs.retain(|h, _| used.contains(h));
+        self.cache.ref_origins.retain(|_, h| used.contains(h));
         if !used.is_empty() {
             let mut scene =
                 spatial::SceneAssembly::new(world.parts.values().map(|p| p.placed.clone()))?;

@@ -1950,6 +1950,54 @@
         },
         {
           "type": "object",
+          "required": ["op", "target", "field", "value"],
+          "properties": {"op": {"const": "override"}, "target": {"type": "string", "minLength": 1}, "field": {"type": "string", "minLength": 1}, "value": {"not": {"type": "null"}}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "to"],
+          "properties": {"op": {"const": "apply_override"}, "target": {"type": "string", "minLength": 1}, "to": {"type": "string", "minLength": 1}, "field": {"type": "string", "minLength": 1}, "source_hash": {"type": "string", "pattern": "^blake3:[0-9a-f]{64}$"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {"op": {"const": "revert_override"}, "target": {"type": "string", "minLength": 1}, "field": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "name"],
+          "properties": {"op": {"const": "make_unique"}, "target": {"type": "string", "minLength": 1}, "name": {"$ref": "#/$defs/Id"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "name"],
+          "properties": {"op": {"const": "create_variant"}, "target": {"type": "string", "minLength": 1}, "name": {"$ref": "#/$defs/Id"}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {"op": {"const": "unpack"}, "target": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target"],
+          "properties": {"op": {"const": "unpack_all"}, "target": {"type": "string", "minLength": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "ops"],
+          "properties": {"op": {"const": "edit_group"}, "target": {"type": "string", "minLength": 1}, "ops": {"type": "array", "items": {"$ref": "#/$defs/Operation"}, "minItems": 1}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "required": ["op", "reference", "value"],
           "properties": {
             "op": {"const": "set_reference"},
@@ -2507,11 +2555,143 @@
     "Mask": {"$ref": "#/$defs/SpatialMask"},
     "DetailTier": {"type": "string", "enum": ["graybox", "rough", "detailed"]},
     "Variant": {"type": "string", "enum": ["default", "high", "low", "collision", "proxy"]},
+    "LocalScene": {
+      "type": "object",
+      "required": ["schema_version", "scene_id", "nodes", "parts"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "scene_id": {"$ref": "#/$defs/Id"},
+        "units": {"type": "string", "enum": ["m"], "default": "m"},
+        "parameters": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/ParameterValue"}},
+          "additionalProperties": false
+        },
+        "resources": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Resource"}},
+          "additionalProperties": false
+        },
+        "materials": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Material"}},
+          "additionalProperties": false
+        },
+        "nodes": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Node"}},
+          "additionalProperties": false
+        },
+        "parts": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Part"}},
+          "additionalProperties": false
+        },
+        "instances": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Instance"}},
+          "additionalProperties": false
+        },
+        "relations": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Relation"}},
+          "additionalProperties": false
+        },
+        "checks": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Check"}},
+          "additionalProperties": false
+        },
+        "cameras": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/Camera"}},
+          "additionalProperties": false
+        },
+        "outputs": {"type": "array", "items": {"$ref": "#/$defs/Output"}},
+        "workflow_stage": {"$ref": "#/$defs/WorkflowStage"},
+        "references": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/SceneReference"}},
+          "additionalProperties": false
+        },
+        "layers": {
+          "type": "object",
+          "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/RefinementLayer"}},
+          "additionalProperties": false
+        },
+        "active_layers": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "Instance": {
+      "type": "object",
+      "required": ["part"],
+      "properties": {
+        "part": {"$ref": "#/$defs/Id"},
+        "transform": {"$ref": "#/$defs/Transform"},
+        "material": {"$ref": "#/$defs/Id"},
+        "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "zone_id": {"$ref": "#/$defs/Id"},
+        "building_id": {"$ref": "#/$defs/Id"},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "ModifierRef": {
+      "type": "object",
+      "required": ["part", "modifier_id"],
+      "properties": {"part": {"$ref": "#/$defs/Id"}, "modifier_id": {"$ref": "#/$defs/Id"}},
+      "additionalProperties": false
+    },
+    "Output": {
+      "type": "object",
+      "required": ["format", "path"],
+      "properties": {
+        "format": {"type": "string", "enum": ["glb", "gltf", "obj", "png"]},
+        "path": {"type": "string", "minLength": 1},
+        "camera": {"$ref": "#/$defs/Id"},
+        "preset": {"type": "string", "minLength": 1},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "RefinementLayer": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "requires": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "detail_tier": {"$ref": "#/$defs/DetailTier"},
+        "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "modifiers": {"type": "array", "items": {"$ref": "#/$defs/ModifierRef"}, "uniqueItems": true},
+        "references": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+        "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "additionalProperties": false
+    },
+    "WorkflowStage": {"type": "string", "enum": ["graybox", "rough", "overview", "detailed", "bake_handoff", "dressing"]},
+    "PrefabOverride": {
+      "type": "object",
+      "required": ["target", "field", "value"],
+      "properties": {
+        "target": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(/[A-Za-z_][A-Za-z0-9_.-]*)*$"},
+        "field": {"type": "string", "minLength": 1},
+        "value": {"not": {"type": "null"}},
+        "base_hash": {"type": "string", "pattern": "^blake3:[0-9a-f]{64}$"}
+      },
+      "additionalProperties": false
+    },
     "SceneReference": {
       "type": "object",
-      "required": ["resource"],
+      "oneOf": [
+        {"required": ["resource"], "not": {"required": ["local"]}},
+        {"required": ["local"], "not": {"anyOf": [{"required": ["resource"]}, {"required": ["overrides"]}]}}
+      ],
       "properties": {
         "resource": {"$ref": "#/$defs/Id"},
+        "local": {"$ref": "#/$defs/LocalScene"},
+        "overrides": {"type": "array", "items": {"$ref": "#/$defs/PrefabOverride"}},
         "detail_tier": {"$ref": "#/$defs/DetailTier"},
         "variant": {"$ref": "#/$defs/Variant"},
         "active_layers": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
@@ -3483,7 +3663,8 @@
       "oneOf": [
         {"$ref": "#/$defs/SnapshotTarget"},
         {"$ref": "#/$defs/ElementRef"},
-        {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/[A-Za-z_][A-Za-z0-9_.-]*)+$"},
+        {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/[A-Za-z_][A-Za-z0-9_.-]*)*$"}, "minItems": 1, "uniqueItems": true},
         {"$ref": "#/$defs/Selector"},
         {"$ref": "#/$defs/AnchorRef"},
         {"$ref": "#/$defs/Bounds"},

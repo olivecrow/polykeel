@@ -30,6 +30,8 @@ pub const METHODS: [&str; 13] = [
 #[serde(deny_unknown_fields)]
 struct Load {
     asset: Option<polykeel_engine::asset::Input>,
+    preview: Option<polykeel_engine::asset::Preview>,
+    out_dir: Option<PathBuf>,
     mesh: Option<polykeel_engine::IndexedInput>,
     path: Option<PathBuf>,
     inline: Option<Value>,
@@ -142,6 +144,8 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
         "load" => {
             let Load {
                 asset,
+                preview,
+                out_dir,
                 mesh,
                 path,
                 inline,
@@ -149,9 +153,30 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
                 replace,
                 base_revision,
             } = serde_json::from_value(p)?;
+            if (preview.is_some() || out_dir.is_some())
+                && (asset.is_none() || preview.is_none() || out_dir.is_none())
+            {
+                return Err(Error::params(
+                    "load preview requires asset, preview and out_dir",
+                ));
+            }
             if let Some(asset) = asset {
                 if mesh.is_some() || path.is_some() || inline.is_some() || base_dir.is_some() {
                     return Err(Error::params("asset must be the only source"));
+                }
+                if let (Some(preview), Some(out)) = (preview, out_dir) {
+                    let base = std::env::current_dir().map_err(|e| Error::params(e.to_string()))?;
+                    let (loaded, captures) = session.inspect_source(
+                        asset,
+                        replace,
+                        base_revision,
+                        preview,
+                        &base,
+                        &out,
+                    )?;
+                    let mut response = json!(loaded);
+                    response["captures"] = json!(captures);
+                    return Ok(response);
                 }
                 return Ok(json!(session.load_asset(asset, replace, base_revision)?));
             }
@@ -199,6 +224,14 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             empty(&p)?;
             json!({"revision":session.revision(),"faces":session.asset_faces(&ids)?})
         }
+        "query" if p["kind"] == "list_overrides" => {
+            p.as_object_mut().unwrap().remove("kind");
+            let target = take::<String>(&mut p, "target")?;
+            let offset = take::<usize>(&mut p, "offset")?.unwrap_or_default();
+            let limit = take::<usize>(&mut p, "limit")?.unwrap_or(8);
+            empty(&p)?;
+            session.list_overrides(target.as_deref(), offset, limit)?
+        }
         "query" => json!(session.query(serde_json::from_value(p)?)?),
         "scatter_surface" => json!(
             session
@@ -243,7 +276,7 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
                 }
                 lower_compact_capture(c).map_err(invalid_params)?
             } else {
-                InspectRequest::parse_json(&request.to_string()).map_err(invalid_params)?
+                InspectRequest::from_value(request).map_err(invalid_params)?
             };
             json!(session.inspect(req, out.as_deref().unwrap_or(dir))?)
         }
@@ -256,6 +289,19 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             }
             if p.get("output_dir").is_none() {
                 return Err(Error::params("out_dir is required"));
+            }
+            if p["format"] == "scene" {
+                let out = take::<PathBuf>(&mut p, "output_dir")?.unwrap();
+                p.as_object_mut().unwrap().remove("format");
+                if take::<Revision>(&mut p, "revision")?.is_some_and(|r| r != session.revision()) {
+                    return Err(conflict("stale scene revision"));
+                }
+                empty(&p)?;
+                session.document()?;
+                let files = super::agent::save_scene(session, &out)?;
+                return Ok(
+                    json!({"revision":session.revision(),"scene":out.join("scene.json"),"files":files}),
+                );
             }
             if p["format"] == "buffers" {
                 let out = take::<PathBuf>(&mut p, "output_dir")?
@@ -344,7 +390,7 @@ fn patch(session: &mut Session, mut p: Value, dir: &Path) -> Result<Value> {
         }
         session.expand_compact(&compact)?
     } else {
-        PatchRequest::parse_json(&request.to_string()).map_err(invalid_params)?
+        PatchRequest::from_value(request).map_err(invalid_params)?
     };
     if !expand && !dry {
         return Ok(json!(session.patch(req, dir)?));
@@ -394,12 +440,5 @@ fn patch(session: &mut Session, mut p: Value, dir: &Path) -> Result<Value> {
 }
 
 fn preview(session: &Session) -> Result<Session> {
-    let mut scratch = Session::new();
-    scratch.load_inline(
-        session.document()?.clone(),
-        Some(session.base_dir().into()),
-        false,
-        None,
-    )?;
-    Ok(scratch)
+    Ok(session.preview_session()?)
 }

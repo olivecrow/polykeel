@@ -1,5 +1,7 @@
 # Reading the evidence
 
+See [development timings](../benchmarks/performance.md) for the latest indexed editing, selection, process lifetime and GPU capture comparisons. The original workload and asset studies below record earlier builds.
+
 See [Local mesh editing](../benchmarks/local_edit/README.md) for CPU measurements on indexed meshes, including a comparison with Three.js and Blender BMesh. These tests time individual edits and queries in loaded geometry. The production case study below measures entire modeling workflows.
 
 ## Standalone asset review

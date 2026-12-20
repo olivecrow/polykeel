@@ -110,3 +110,7 @@ with PolykeelSession() as pk:
 ```
 
 The box starts at its minimum corner [0,0,0]. Pass `center=[0,0,0]` to center it instead. Building returns counts. Use [check](agent-use.md#compact-json-jobs) for a verdict.
+
+## Nested scenes
+
+For a group of linked parts, use [nested prefabs](features/nested_prefabs.md). Inspect differences, preview an Apply target, fork a copy, derive a variant or unpack a local group.

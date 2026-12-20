@@ -69,10 +69,6 @@ fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Rep
         job.input("asset").map(|p| Input::File(p.to_owned()))
     };
     if let Some(asset) = asset {
-        session
-            .load_asset(asset, false, None)
-            .map_err(|e| engine(e).at("inputs.asset"))?;
-        check_cancel()?;
         if job.op == "inspect" {
             let stage =
                 stage.ok_or_else(|| Failure::invalid("MISSING_FIELD", "output_dir is required"))?;
@@ -84,6 +80,10 @@ fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Rep
                 .transpose()
                 .map_err(|e| Failure::invalid("INVALID_REQUEST", e).at("params.preview"))?
                 .unwrap_or_default();
+            session
+                .load_for_inspection(asset, &preview)
+                .map_err(|e| engine(e).at("inputs.asset"))?;
+            check_cancel()?;
             let out = session
                 .inspect_asset(preview, &job.base_dir, &stage.join("views"))
                 .map_err(engine)?;
@@ -99,6 +99,10 @@ fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Rep
             }
             return Ok(report);
         }
+        session
+            .load_asset(asset, false, None)
+            .map_err(|e| engine(e).at("inputs.asset"))?;
+        check_cancel()?;
         return audit::check_asset(session, job, stage);
     }
     if let Some(path) = job.input("glb") {
@@ -115,6 +119,13 @@ fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Rep
         .map_err(|e| engine(e).at("inputs.scene"))?;
     check_cancel()?;
     match job.op.as_str() {
+        "build" if job.params.get("list_overrides").is_some() => {
+            let mut params = job.params["list_overrides"].clone();
+            params["kind"] = json!("list_overrides");
+            Ok(Report::new(
+                serve::execute(session, "query", params, Path::new(".")).map_err(native)?,
+            ))
+        }
         "build" => {
             let v = serve::execute(session, "build", json!({}), Path::new(".")).map_err(native)?;
             let mut result = json!({"revision":v["revision"],"parts":session.world().map_err(engine)?.parts.len(),

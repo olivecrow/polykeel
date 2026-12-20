@@ -32,6 +32,19 @@ The first two commands require `documentation` in discovery. They work offline w
 - [`uv_handoff`](features/uv_handoff.md) — Export triangulated geometry and bind a returned channel.
 - [`bake_handoff`](features/bake_handoff.md) — Deliver matching high, low and optional cage geometry.
 
+## Prefabs
+
+- [Nested prefabs](features/nested_prefabs.md) — Edit linked scenes and unpack local groups.
+- [`override`](features/override.md) — Change one child without editing siblings.
+- [`list_overrides`](features/list_overrides.md) — Read inherited values, local values and source conflicts without rendering.
+- [`apply_override`](features/apply_override.md) — Choose the source that should inherit an instance change.
+- [`revert_override`](features/revert_override.md) — Drop an override and inherit the current source value.
+- [`unpack`](features/unpack.md) — Own one editable group while retaining nested links.
+- [`unpack_all`](features/unpack_all.md) — Make all nested scene links local under a selected placement.
+- [`edit_group`](features/edit_group.md) — Use existing v1 patch operations in the local coordinate frame.
+- [`make_unique`](features/make_unique.md) — Fork one source and keep the remaining child links.
+- [`create_variant`](features/create_variant.md) — Give an edited placement a reusable source that inherits the base scene.
+
 ## Sessions and revisions
 
 - [`stdio`](features/stdio.md) — Reuse a loaded scene for multiple JSON-RPC requests.

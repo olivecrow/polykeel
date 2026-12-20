@@ -14,9 +14,9 @@ use polykeel_core::{DMat4, DVec3};
 use std::path::Path;
 use wgpu::*;
 
-#[derive(Debug)]
-pub struct CaptureResult {
-    pub png: Vec<u8>,
+#[derive(Clone, Debug)]
+pub struct CaptureResult<P = Vec<u8>> {
+    pub png: P,
     pub width: u32,
     pub height: u32,
     pub samples: u32,
@@ -24,6 +24,43 @@ pub struct CaptureResult {
     pub backend: Backend,
     pub drawn_instances: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+/// A completed GPU readback. No device handle or mapped buffer is retained.
+pub struct FramePixels {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+impl FramePixels {
+    pub fn encode(self) -> Result<Vec<u8>> {
+        encode_png(self.width, self.height, &self.rgba)
+    }
+}
+
+impl<P> CaptureResult<P> {
+    pub fn split_png(self) -> (CaptureResult<()>, P) {
+        self.map_parts(|png| ((), png))
+    }
+    pub fn map_png<T>(self, f: impl FnOnce(P) -> T) -> CaptureResult<T> {
+        self.map_parts(|png| (f(png), ())).0
+    }
+    fn map_parts<T, U>(self, f: impl FnOnce(P) -> (T, U)) -> (CaptureResult<T>, U) {
+        let (png, rest) = f(self.png);
+        (
+            CaptureResult {
+                png,
+                width: self.width,
+                height: self.height,
+                samples: self.samples,
+                camera: self.camera,
+                backend: self.backend,
+                drawn_instances: self.drawn_instances,
+                warnings: self.warnings,
+            },
+            rest,
+        )
+    }
 }
 
 pub struct HeadlessRenderer {
@@ -142,6 +179,16 @@ impl HeadlessRenderer {
     }
 
     pub fn capture(&mut self, scene: &RenderScene, cfg: &RenderConfig) -> Result<CaptureResult> {
+        self.capture_with(scene, cfg, FramePixels::encode)
+    }
+
+    /// Schedule PNG compression separately from GPU submission for view lists.
+    pub fn capture_with<P>(
+        &mut self,
+        scene: &RenderScene,
+        cfg: &RenderConfig,
+        encode: impl FnOnce(FramePixels) -> Result<P>,
+    ) -> Result<CaptureResult<P>> {
         let (width, height) = cfg.preset.dimensions();
         let limits = self.device.limits();
         if width == 0
@@ -276,7 +323,11 @@ impl HeadlessRenderer {
             self.font.as_ref(),
             &mut warnings,
         )?;
-        let png = encode_png(width, height, &pixels)?;
+        let png = encode(FramePixels {
+            width,
+            height,
+            rgba: pixels,
+        })?;
         Ok(CaptureResult {
             png,
             width,

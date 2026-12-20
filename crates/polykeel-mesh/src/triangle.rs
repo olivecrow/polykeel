@@ -94,6 +94,14 @@ fn invalid_index(triangle: usize, vertex: u32) -> PolykeelError {
     }
 }
 
+fn hash_stream(h: &mut blake3::Hasher, bytes: &[u8]) {
+    if bytes.len() >= 1024 * 1024 {
+        h.update_with_join::<blake3::join::RayonJoin>(bytes);
+    } else {
+        h.update(bytes);
+    }
+}
+
 impl TriMesh {
     pub fn validate(&self) -> Result<()> {
         let n = self.indices.len();
@@ -143,8 +151,12 @@ impl TriMesh {
     fn hash_indices(&self, h: &mut blake3::Hasher) {
         h.update(&(self.positions.len() as u64).to_le_bytes());
         h.update(&(self.indices.len() as u64).to_le_bytes());
-        for i in self.indices.iter().flatten() {
-            h.update(&i.to_le_bytes());
+        if cfg!(target_endian = "little") {
+            hash_stream(h, bytemuck::cast_slice(&self.indices));
+        } else {
+            for i in self.indices.iter().flatten() {
+                h.update(&i.to_le_bytes());
+            }
         }
     }
 
@@ -159,11 +171,19 @@ impl TriMesh {
         let mut h = blake3::Hasher::new();
         h.update(b"TriMesh/geometry/v1");
         self.hash_indices(&mut h);
-        for p in &self.positions {
-            for v in p.to_array() {
+        // Bulk reads preserve the v1 stream on little endian hosts. Signed
+        // zero must hash like positive zero; keep the canonical scalar path
+        // for exceptional lanes and non-native byte order.
+        let values: &[f64] = bytemuck::cast_slice(&self.positions);
+        let mut start = 0;
+        for (i, &v) in values.iter().enumerate() {
+            if cfg!(target_endian = "big") || !v.is_finite() || v.to_bits() == (-0.0f64).to_bits() {
+                hash_stream(&mut h, bytemuck::cast_slice(&values[start..i]));
                 hash_f64_canonical(&mut h, v)?;
+                start = i + 1;
             }
         }
+        hash_stream(&mut h, bytemuck::cast_slice(&values[start..]));
         Ok(ContentHash(h.finalize().into()))
     }
 

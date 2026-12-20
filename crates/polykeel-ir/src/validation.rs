@@ -562,7 +562,23 @@ impl SceneDocument {
             self.material(i.material.as_ref(), &[])?;
         }
         for r in self.references.values() {
-            self.resource(&r.resource, ResourceKind::Scene)?
+            if let Some(local) = &r.local {
+                if !r.resource.is_empty() || !r.overrides.is_empty() {
+                    return Err(invalid(
+                        "a local group cannot reference a source or own overrides",
+                    ));
+                }
+                local.validate_references()?;
+            } else {
+                self.resource(&r.resource, ResourceKind::Scene)?;
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for item in &r.overrides {
+                if !seen.insert((&item.target, &item.field)) || item.field.is_empty() {
+                    return Err(invalid("duplicate or empty override field"));
+                }
+                wire::checked_path(&item.target)?;
+            }
         }
         for name in self.active_layers.iter().flatten() {
             lookup(&self.layers, name, "layer")?;
