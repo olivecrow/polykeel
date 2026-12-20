@@ -17,7 +17,7 @@ class DeformTests(FileCase):
             glb = self.export(recipe())
             rows = list(glb.corners(name))
             self.assertEqual(len(rows), 3 * expected)
-            self.assertTrue(check_glb(glb.path, require_uv="uv0")["passed"])
+            self.assertTrue(check_glb(glb.path)["passed"])
             points = {p for _, p, _, _ in rows}
             for _, _, n, _ in rows:
                 self.assertAlmostEqual(math.hypot(*n), 1)

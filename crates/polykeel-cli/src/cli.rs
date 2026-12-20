@@ -114,6 +114,14 @@ struct Capture {
     projection: String,
     #[arg(long)]
     fov: Option<f64>,
+    #[arg(long)]
+    ortho_height: Option<f64>,
+    #[arg(long)]
+    padding: Option<f64>,
+    #[arg(long)]
+    context_rings: Option<u32>,
+    #[arg(long)]
+    space: Option<String>,
     #[arg(long, default_value = "artifacts")]
     out_dir: PathBuf,
 }
@@ -142,16 +150,26 @@ impl Capture {
         let mut v = json!({"target":self.target,"direction":self.direction,"preset":self.preset,
             "size":self.size,"style":self.style,"mode":self.mode,"isolate":self.isolate,
             "hide":self.hide,"wire_color":self.wire_color,"wire_width":self.wire_width,
+            "ortho_height":self.ortho_height,"padding":self.padding,"context_rings":self.context_rings,"space":self.space,
             "distance":self.distance,"fov_deg":self.fov});
-        for f in [self.distance, self.wire_width, self.fov]
-            .into_iter()
-            .flatten()
+        for f in [
+            self.distance,
+            self.wire_width,
+            self.fov,
+            self.ortho_height,
+            self.padding,
+        ]
+        .into_iter()
+        .flatten()
         {
             if !f.is_finite() {
                 return Err(Error::params("expected finite value"));
             }
         }
         v.as_object_mut().unwrap().retain(|_, x| !x.is_null());
+        if self.direction.starts_with('[') {
+            v["direction"] = serde_json::from_str(&self.direction)?;
+        }
         if self.target.contains(',') {
             v["target"] = json!(self.target.split(',').collect::<Vec<_>>());
         }

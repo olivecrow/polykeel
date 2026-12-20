@@ -342,32 +342,6 @@ fn expand(
                     json!({"op":"set_texture","material":material,"slot":slot,"texture":texture}),
                 )?;
             }
-            ("uv_project", [part, Value::Object(options)])
-            | ("uv_transform", [part, _, Value::Object(options)]) => {
-                if ["op", "part", "extensions"]
-                    .iter()
-                    .any(|k| options.contains_key(*k))
-                {
-                    return Err(error(args.len(), "unknown UV option"));
-                }
-                let mut op = Value::Object(options.clone());
-                if name == "uv_transform" {
-                    if options.get("channel").is_some_and(|c| c != &args[1]) {
-                        return Err(error(3, "channel mismatch"));
-                    }
-                    op["channel"] = args[1].clone();
-                }
-                op["op"] = json!(name);
-                op["part"] = part.clone();
-                push(&mut ops, op)?;
-            }
-            ("uv_project", [p, c, method, extra @ ..]) if extra.len() <= 1 => {
-                let tile = extra.first().cloned().unwrap_or(json!(1));
-                push(
-                    &mut ops,
-                    json!({"op":"uv_project","part":p,"channel":c,"method":method,"tile_size":tile,"output":"authored"}),
-                )?;
-            }
             ("freeze", [p, through, id, extra @ ..]) if extra.len() <= 1 => {
                 let profile = extra.first().cloned().unwrap_or(json!("final"));
                 push(

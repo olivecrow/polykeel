@@ -54,7 +54,7 @@ pub(crate) fn apply(
     events: &mut prefab::Changes,
 ) -> Result<()> {
     use PatchOp::*;
-    for (i, op) in req.ops.iter().enumerate() {
+    for op in &req.ops {
         match op {
             SetParameter {
                 parameter, value, ..
@@ -264,23 +264,6 @@ pub(crate) fn apply(
                     return Err(invalid("channel is not attached"));
                 }
             }
-            UvProject { part: id, .. } | UvTransform { part: id, .. } => {
-                let mut value = serde_json::to_value(op).map_err(invalid)?;
-                let map = value.as_object_mut().unwrap();
-                map.remove("part");
-                let kind = map.remove("op").unwrap();
-                map.insert("kind".into(), kind);
-                map.insert(
-                    "id".into(),
-                    json!(format!("uv.{}.{}", req.base_revision.0, i)),
-                );
-                map.insert("enabled".into(), json!(true));
-                stack(part(doc, id)?).push(serde_json::from_value(value).map_err(invalid)?);
-            }
-            ResetUvTransform {
-                part: id, channel, ..
-            } => stack(part(doc, id)?)
-                .retain(|m| !matches!(m,ModifierDef::UvTransform{channel:c,..} if c==channel)),
             FreezeModifiers {
                 part,
                 through,
@@ -339,6 +322,17 @@ impl Session {
         Ok(copy)
     }
     pub fn expand_compact(&self, req: &CompactPatchRequest) -> Result<PatchRequest> {
+        if self.is_indexed() {
+            let mut patch = lower_compact_patch(req)?;
+            for (i, op) in patch.ops.iter_mut().enumerate() {
+                if let PatchOp::InsertModifier { modifier, .. } = op {
+                    if let ModifierDef::SoftMove { id, .. } = modifier.as_mut() {
+                        *id = ModifierId::new(format!("soft_move.{}.{}", req.r.0, i))?;
+                    }
+                }
+            }
+            return Ok(patch);
+        }
         lower_compact_patch_in_scene(req, self.document()?)
     }
     pub fn patch_compact(
@@ -363,6 +357,11 @@ impl Session {
         Ok(result)
     }
     pub fn patch(&mut self, req: PatchRequest, artifact_dir: Option<&Path>) -> Result<PatchResult> {
+        if self.inputs.legacy_snapshot {
+            return Err(invalid(
+                "legacy snapshot is read-only. Export a separate GLB first",
+            ));
+        }
         let hash = req.canonical_hash();
         if let Some((prev, result)) = self.ops.get(&req.operation_id) {
             if *prev == hash {
@@ -383,7 +382,8 @@ impl Session {
             return Err(invalid("invalid patch envelope"));
         }
         if self.indexed.is_some() {
-            let result = self.patch_indexed(&req, hash)?;
+            let mut result = self.patch_indexed(&req, hash)?;
+            self.observe_patch(&mut result, req.inspect, artifact_dir);
             self.ops.insert(req.operation_id, (hash, result.clone()));
             return Ok(result);
         }
@@ -601,14 +601,32 @@ impl Session {
         self.revision = revision;
         self.inputs = inputs;
         self.inputs.revision = revision;
-        // Observation follows the atomic commit. A failed capture never retries the mutation.
-        if let Some(inspect) = req.inspect {
-            match self.capture_request(inspect, artifact_dir) {
-                Ok(out) => result.artifacts = out.artifacts,
-                Err(e) => result.diagnostics.push(check::inspect_error(revision, e)),
-            }
-        }
+        self.observe_patch(&mut result, req.inspect, artifact_dir);
         self.ops.insert(req.operation_id, (hash, result.clone()));
         Ok(result)
+    }
+}
+
+impl Session {
+    // Observation follows the atomic commit. A failed capture never retries the mutation.
+    fn observe_patch(
+        &mut self,
+        result: &mut PatchResult,
+        inspect: Option<InspectRequest>,
+        artifact_dir: Option<&Path>,
+    ) {
+        if let Some(inspect) = inspect {
+            match self.capture_request(inspect, artifact_dir) {
+                Ok(out) => {
+                    result
+                        .extensions
+                        .insert("cameras".into(), json!(out.cameras));
+                    result.artifacts = out.artifacts;
+                }
+                Err(e) => result
+                    .diagnostics
+                    .push(check::inspect_error(self.revision, e)),
+            }
+        }
     }
 }

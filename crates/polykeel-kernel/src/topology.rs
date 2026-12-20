@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 mod bisect;
 mod loop_cut;
-pub use bisect::{Bisect, bisect};
+pub use bisect::{Bisect, bisect, bisect_compat};
 pub use loop_cut::{LoopCut, loop_cut};
 
 fn validate_surface(mesh: &PolyMesh) -> Result<()> {
@@ -91,6 +91,21 @@ pub fn bridge_loops(
     material: Option<&MaterialSlotId>,
     tag: Option<&str>,
 ) -> Result<Generated> {
+    bridge_loops_compat(input, first, second, offset, reverse, material, tag, false)
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn bridge_loops_compat(
+    input: &Generated,
+    first: &[u32],
+    second: &[u32],
+    offset: usize,
+    reverse: bool,
+    material: Option<&MaterialSlotId>,
+    tag: Option<&str>,
+    legacy_snapshot: bool,
+) -> Result<Generated> {
     let n = first.len();
     if n < 3 || n != second.len() || offset >= n {
         return Err(Invalid(
@@ -121,7 +136,11 @@ pub fn bridge_loops(
     };
     let other = |i: usize| second[(offset + if reverse { n - i } else { i }) % n];
     let flip = edge(first[0], first[1])?.vertex == first[0];
-    let channels = authored_channels(input);
+    let channels = if legacy_snapshot {
+        authored_channels(input)
+    } else {
+        BTreeSet::new()
+    };
     let mut out = input.clone();
     for i in 0..n {
         let j = (i + 1) % n;
@@ -148,11 +167,17 @@ pub fn bridge_loops(
                 adj.half_edges[side.next].corner
             };
             face.vertices.push(id);
-            face.corners.push(corner(
-                &channels,
-                DVec2::new(x, y),
-                source.corners.get(index).and_then(|c| c.color),
-            ));
+            let adjacent = source.corners.get(index);
+            let color = adjacent.and_then(|c| c.color);
+            face.corners.push(if legacy_snapshot {
+                corner(&channels, DVec2::new(x, y), color)
+            } else {
+                CornerAttr {
+                    color,
+                    uvs: adjacent.map(|c| c.uvs.clone()).unwrap_or_default(),
+                    normal: None,
+                }
+            });
         }
         if flip {
             crate::reverse(&mut face);

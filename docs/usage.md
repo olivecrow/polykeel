@@ -74,8 +74,10 @@ The first two commands require `documentation` in discovery. They work offline w
 - [`twist`](features/twist.md) — Rotate successive cross sections about a local axis.
 - [`sample_path`](features/sample_path.md) — Place instances at equal distances or a fixed count.
 - [`scatter_surface`](features/scatter_surface.md) — Sample loaded faces with separation and a repeatable seed.
-- [`check_instance_phase`](features/check_instance_phase.md) — Detect incompatible world-space tile phases on shared instances.
-- [`transfer_surface`](features/transfer_surface.md) — Copy nearby normals and UVs while retaining positions.
+- [`legacy_snapshot`](features/legacy_snapshot.md) — Recover a static copy of a saved UV or PBR recipe.
+- [`height_stamp`](features/height_stamp.md) — Stamp a grayscale PNG on existing selected vertices.
+- [`soft_move`](features/soft_move.md) — Move a neighborhood with distance falloff.
+- [`transfer_surface`](features/transfer_surface.md) — Copy nearby normals and material slots while retaining positions.
 
 ## Modeling recipes
 

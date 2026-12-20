@@ -285,8 +285,8 @@ fn world_plane_is_pulled_back_through_rotated_nonuniform_scale() {
     let center = translation + q * (0.5 * scale);
     let part = &mut doc["parts"]["block"];
     part["transform"] = json!({"translation":translation,"rotation_xyzw":q,"scale":scale});
-    part["modifiers"][1]["space"] = json!("world");
-    part["modifiers"][1]["point"] = json!(center);
+    part["modifiers"][0]["space"] = json!("world");
+    part["modifiers"][0]["point"] = json!(center);
     let mut s = scene(doc);
     let w = s.world().unwrap();
     let block = w.part("block").unwrap();
@@ -402,8 +402,8 @@ fn world_edits_use_solved_poses_and_reject_placement_feedback() {
     let mut cube: Value =
         serde_json::from_str(include_str!("../../../examples/mesh-edits/bisect.json")).unwrap();
     cube["relations"] = json!({"place":along("block",DVec3::X*4.)});
-    cube["parts"]["block"]["modifiers"][1]["space"] = json!("world");
-    cube["parts"]["block"]["modifiers"][1]["point"] = json!([4.5, 0, 0]);
+    cube["parts"]["block"]["modifiers"][0]["space"] = json!("world");
+    cube["parts"]["block"]["modifiers"][0]["point"] = json!([4.5, 0, 0]);
     let cut = scene(cube);
     assert!(
         (cut.world()

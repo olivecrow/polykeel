@@ -12,7 +12,7 @@ class LoopTests(FileCase):
         bar(source, "shaft", segments=1)
         start = self.export(source)
         glb = self.export(pilaster())
-        self.assertTrue(check_glb(glb.path, require_uv="uv0")["passed"])
+        self.assertTrue(check_glb(glb.path)["passed"])
         (info,) = self.pk.build()["edits"]
         self.assertEqual(
             info,
@@ -27,12 +27,13 @@ class LoopTests(FileCase):
         )
         rows = list(glb.corners("shaft"))
         self.assertEqual(len(rows), 60)
-        original = {(p, n): uv["uv0"] for _, p, n, uv in start.corners("shaft")}
-        section = {(p, n): uv["uv0"] for _, p, n, uv in rows if abs(p[1] - 0.5) < 1e-6}
+        self.assertTrue(all(not uv for _, _, _, uv in rows))
+        section = {(p,n) for _,p,n,_ in rows if abs(p[1]-.5)<1e-6}
         self.assertEqual(len(section), 8)
-        for ((x, _, z), n), uv in section.items():
-            a, b = original[(x, 0, z), n], original[(x, 2, z), n]
-            self.assertVec(uv, [(3 * u + v) / 4 for u, v in zip(a, b)])
+        endpoints = {(p,n) for _,p,n,_ in start.corners("shaft")}
+        for (x, _, z), n in section:
+            self.assertIn(((x, 0, z), n), endpoints)
+            self.assertIn(((x, 2, z), n), endpoints)
 
     def test_boundary_preview_and_rejection(self):
         pk = self.pk

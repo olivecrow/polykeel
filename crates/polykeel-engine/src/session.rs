@@ -13,7 +13,9 @@ pub const MODELING_FEATURES: &[&str] = &[
     "grow_faces",
     "bridge_loops",
     "bisect",
-    "check_instance_phase",
+    "legacy_snapshot",
+    "height_stamp",
+    "soft_move",
     "transfer_surface",
     "cleanup",
     "loop_cut",
@@ -285,6 +287,35 @@ impl Session {
         replace: bool,
         base_revision: Option<Revision>,
     ) -> Result<LoadResult> {
+        doc.require_modeling_scope()?;
+        self.load_document(doc, base_dir, replace, base_revision, false)
+    }
+
+    /// Compatibility reader. Only saved documents, never inline authoring.
+    pub fn load_legacy_path(
+        &mut self,
+        path: &Path,
+        replace: bool,
+        base_revision: Option<Revision>,
+    ) -> Result<LoadResult> {
+        let path = path.canonicalize().map_err(invalid)?;
+        let doc = SceneDocument::parse_json(std::str::from_utf8(&read(&path)?).map_err(invalid)?)?;
+        self.load_document(
+            doc,
+            path.parent().map(Path::to_owned),
+            replace,
+            base_revision,
+            true,
+        )
+    }
+    fn load_document(
+        &mut self,
+        doc: SceneDocument,
+        base_dir: Option<PathBuf>,
+        replace: bool,
+        base_revision: Option<Revision>,
+        legacy_snapshot: bool,
+    ) -> Result<LoadResult> {
         self.check_replace(replace, base_revision)?;
         doc.validate_references()?;
         let base = match base_dir {
@@ -296,11 +327,16 @@ impl Session {
             scene_id: doc.scene_id.clone(),
             input_hash: doc.canonical_hash(),
             revision,
-            warnings: vec![],
+            warnings: if legacy_snapshot {
+                vec!["Read-only legacy snapshot. Export to a fresh directory.".into()]
+            } else {
+                vec![]
+            },
         };
         let files = std::mem::take(&mut self.inputs.files);
         self.replace_subject();
         self.inputs = eval::Inputs {
+            legacy_snapshot,
             base,
             files,
             revision,

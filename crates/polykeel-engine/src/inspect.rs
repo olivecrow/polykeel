@@ -758,12 +758,24 @@ impl Session {
         out_dir: Option<&Path>,
     ) -> Result<InspectResult> {
         req.validate()?;
-        self.ensure()?;
-        let current = self.snapshot()?;
-        let state = self.review.as_ref().unwrap();
+        let current = if self.is_indexed() {
+            if !matches!(req.compare, None | Some(Compare::Base(CompareBase::None)))
+                || req.compare_layer.is_some()
+                || req.refs.is_some()
+                || req.overlay.is_some()
+            {
+                return Err(invalid(
+                    "indexed capture has no comparison, references or scene overlays",
+                ));
+            }
+            None
+        } else {
+            self.ensure()?;
+            Some(self.snapshot()?)
+        };
         let previous = match &req.compare {
             None | Some(Compare::Base(CompareBase::None)) => None,
-            Some(Compare::Revision(r)) if *r == self.revision => Some(&current),
+            Some(Compare::Revision(r)) if *r == self.revision => current.as_ref(),
             Some(c) => Some(
                 self.previous
                     .as_ref()
@@ -773,7 +785,7 @@ impl Session {
         };
         let mut out = InspectResult {
             revision: self.revision,
-            review_revision: state.review_revision,
+            review_revision: self.review_revision(),
             ..Default::default()
         };
         let mut files = vec![];
@@ -784,8 +796,11 @@ impl Session {
         // Scope to this exact request and the evaluated scene. Changes to
         // check diagnostics, comparisons or mutable image inputs bypass reuse.
         let request = (previous.is_none()
-            && current.diagnostics.is_empty()
-            && state.reference_images.is_empty())
+            && current.as_ref().is_none_or(|s| s.diagnostics.is_empty())
+            && self
+                .review
+                .as_ref()
+                .is_none_or(|state| state.reference_images.is_empty()))
         .then(|| digest(&req))
         .transpose()?;
         let mut queue = frames::Queue::default();
@@ -794,53 +809,32 @@ impl Session {
             let mut lock = None;
             for (s, kind) in previous
                 .into_iter()
-                .map(|p| (p, "before"))
-                .chain(std::iter::once((&current, "inspect")))
+                .map(|p| (Some(p), "before"))
+                .chain(std::iter::once((current.as_ref(), "inspect")))
             {
-                let camera = state
-                    .cameras
-                    .as_ref()
-                    .and_then(|m| m.get(view))
-                    .or_else(|| s.doc.cameras.get(view));
-                let mut cfg = config(&req, if camera.is_some() { "" } else { view })?;
-                if req.space == Some(Space::Local) {
-                    let hits = targets(s, &req)?;
-                    if hits.len() != 1 {
-                        return Err(invalid("local camera needs one placement"));
-                    }
-                    use r::CameraDirection::*;
-                    let dir = match cfg.camera.direction {
-                        Front => DVec3::Z,
-                        Back => -DVec3::Z,
-                        Right => -DVec3::X,
-                        Left => DVec3::X,
-                        Top => DVec3::Y,
-                        Bottom => -DVec3::Y,
-                        IsoFR => DVec3::new(-1., 0.78, 1.),
-                        IsoFL => DVec3::new(1., 0.78, 1.),
-                        IsoBR => DVec3::new(-1., 0.78, -1.),
-                        IsoBL => DVec3::new(1., 0.78, -1.),
-                        Custom(d) => d,
-                    };
-                    if matches!(
-                        cfg.camera.direction,
-                        Front | Back | Left | Right | Top | Bottom
-                    ) && req.projection.is_none()
-                    {
-                        cfg.camera.projection = r::Projection::Orthographic;
-                    }
-                    cfg.camera.direction =
-                        Custom(s.world.part(&hits[0].part)?.placed.transform.rotation * dir);
-                }
-                let mut scene = render_scene(s, &req, &mut cfg)?;
-                references(&mut scene, state, &self.inputs.base, &req, view, s)?;
-                if let Some(camera) = camera {
-                    cfg.camera.locked = Some(named_camera(
-                        camera,
-                        s.world.bounds.ok_or_else(|| invalid("no bounds"))?,
-                        cfg.preset,
-                    ));
-                }
+                let (mut scene, mut cfg, revision) = if let Some(s) = s {
+                    let (scene, cfg) = prepare_view(
+                        s,
+                        self.review
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing review"))?,
+                        &self.inputs.base,
+                        &req,
+                        view,
+                    )?;
+                    (scene, cfg, s.revision)
+                } else {
+                    let mut cfg = config(&req, view)?;
+                    let scene = render_indexed(
+                        self.indexed
+                            .as_ref()
+                            .ok_or_else(|| invalid("no indexed mesh"))?,
+                        self.revision,
+                        &req,
+                        &mut cfg,
+                    )?;
+                    (scene, cfg, self.revision)
+                };
                 if lock.is_some() {
                     cfg.camera.locked = lock.take();
                 }
@@ -870,7 +864,7 @@ impl Session {
                                     && m.ao_texture.is_none()
                             })
                     })
-                    .map(|hash| (s.revision, state.review_revision, hash.0, i));
+                    .map(|hash| (revision, out.review_revision, hash.0, i));
                 let output = frames::Output {
                     cache: &mut self.scene_frames,
                     key: key.as_ref(),
@@ -897,13 +891,13 @@ impl Session {
                 if kind == "before" {
                     before = Some(files.len());
                 }
-                files.push((kind, s.revision, i, capture.png));
+                files.push((kind, revision, i, capture.png));
                 if kind == "inspect"
                     && let Some(index) = before
                 {
                     let diff =
                         r::diff_images(files[index].3.bytes()?, files.last().unwrap().3.bytes()?)?;
-                    files.push(("diff", s.revision, i, frames::Image::ready(diff)));
+                    files.push(("diff", revision, i, frames::Image::ready(diff)));
                 }
             }
         }
@@ -940,4 +934,165 @@ impl Session {
         }
         Ok(out)
     }
+}
+
+fn prepare_view(
+    s: &Snapshot,
+    state: &ReviewState,
+    base: &Path,
+    req: &InspectRequest,
+    view: &str,
+) -> Result<(r::RenderScene, r::RenderConfig)> {
+    let camera = state
+        .cameras
+        .as_ref()
+        .and_then(|m| m.get(view))
+        .or_else(|| s.doc.cameras.get(view));
+    let mut cfg = config(req, if camera.is_some() { "" } else { view })?;
+    if req.space == Some(Space::Local) {
+        let hits = targets(s, req)?;
+        if hits.len() != 1 {
+            return Err(invalid("local camera needs one placement"));
+        }
+        use r::CameraDirection::*;
+        let dir = match cfg.camera.direction {
+            Front => DVec3::Z,
+            Back => -DVec3::Z,
+            Right => -DVec3::X,
+            Left => DVec3::X,
+            Top => DVec3::Y,
+            Bottom => -DVec3::Y,
+            IsoFR => DVec3::new(-1., 0.78, 1.),
+            IsoFL => DVec3::new(1., 0.78, 1.),
+            IsoBR => DVec3::new(-1., 0.78, -1.),
+            IsoBL => DVec3::new(1., 0.78, -1.),
+            Custom(d) => d,
+        };
+        if matches!(
+            cfg.camera.direction,
+            Front | Back | Left | Right | Top | Bottom
+        ) && req.projection.is_none()
+        {
+            cfg.camera.projection = r::Projection::Orthographic;
+        }
+        cfg.camera.direction = Custom(s.world.part(&hits[0].part)?.placed.transform.rotation * dir);
+    }
+    let mut scene = render_scene(s, req, &mut cfg)?;
+    references(&mut scene, state, base, req, view, s)?;
+    if let Some(camera) = camera {
+        cfg.camera.locked = Some(named_camera(
+            camera,
+            s.world.bounds.ok_or_else(|| invalid("no bounds"))?,
+            cfg.preset,
+        ));
+    }
+
+    Ok((scene, cfg))
+}
+
+fn render_indexed(
+    part: &indexed::IndexedPart,
+    revision: Revision,
+    req: &InspectRequest,
+    cfg: &mut r::RenderConfig,
+) -> Result<r::RenderScene> {
+    use CaptureTarget as T;
+    use SelectorDomain as D;
+    let id = part.id.as_str();
+    if req.hide.iter().flatten().any(|name| name == id) {
+        return Err(invalid("indexed target hidden"));
+    }
+    let mesh = &part.mesh;
+    let mut scene = r::RenderScene::default();
+    let target = match &req.target {
+        T::Snapshot(s) if s.part == part.id && s.instance.is_none() && s.element.is_none() => None,
+        T::Snapshot(s) => Some(EditTarget::Snapshot(s.clone())),
+        T::Element(e) => Some(EditTarget::Element(e.clone())),
+        T::Selector(s) => Some(EditTarget::Selector(s.clone())),
+        T::Parts(p) if p.len() == 1 && p[0] == part.id => None,
+        T::Path(p) if p == id => None,
+        T::Paths(p) if p.len() == 1 && p[0] == id => None,
+        _ => {
+            return Err(invalid(
+                "use the indexed part or a vertex, edge or face selection",
+            ));
+        }
+    };
+    let mut bounds = None;
+    let isolated = req.isolate == Some(true) || req.visibility == Some(Visibility::Isolate);
+    let mut faces = BTreeSet::new();
+    let point = |v| mesh.point(v).unwrap();
+    let mut subset = false;
+    if let Some(target) = target {
+        let ctx = direct::Direct {
+            part: &part.id,
+            node: &part.node,
+            tags: &[],
+            material: None,
+            transform: Transform3::default(),
+            revision,
+            snapshot: Some(part.snapshot),
+        };
+        let (domain, ids) = ctx.resolve(mesh, &part.provenance, &target)?;
+        let mut vs = selector::indexed_vertices(mesh, domain, &ids)?;
+        match domain {
+            D::Vertex => cfg.highlight_vertices.extend(vs.iter().copied().map(point)),
+            D::Edge => {
+                for i in ids {
+                    let (a, b) = mesh.edge_at(i).ok_or_else(|| invalid("unknown edge"))?;
+                    cfg.highlight_edges.push((point(a), point(b)));
+                }
+            }
+            D::Face | D::FaceGroup | D::Feature => faces.extend(ids),
+            _ => {}
+        }
+        subset = isolated && !matches!(domain, D::Part | D::Instance);
+        if subset {
+            for _ in 0..req.context_rings.unwrap_or_default() {
+                let old = vs.len();
+                faces.extend(
+                    vs.iter()
+                        .flat_map(|&v| mesh.incident_faces(v).iter().copied()),
+                );
+                for &f in &faces {
+                    vs.extend(mesh.face_vertices(f).unwrap());
+                }
+                if vs.len() == old {
+                    break;
+                }
+            }
+            if faces.is_empty() {
+                return Ok(scene);
+            }
+        }
+        if req.frame != Some(Frame::TargetAndContext) {
+            bounds = Aabb3::from_points(&vs.into_iter().map(point).collect::<Vec<_>>());
+        }
+    }
+    let tri = if subset {
+        k::indexed_faces(mesh, &faces)?
+    } else {
+        k::indexed_geometry(mesh)?.0
+    };
+    let b = bounds
+        .or_else(|| Aabb3::from_points(&tri.positions))
+        .ok_or_else(|| invalid("empty indexed target"))?;
+    if tri.indices.is_empty() {
+        return Err(invalid(
+            "no surface. Select a loose vertex or edge with isolate=true",
+        ));
+    }
+    scene.instances.push(r::RenderInstance {
+        id: id.to_owned(),
+        part_id: part.id.clone(),
+        mesh: Arc::new(tri),
+        control_mesh: None,
+        transform: Transform3::default(),
+        world_aabb: b,
+        material: Default::default(),
+        part_color: [0.32, 0.65, 0.8, 1.],
+        vertex_weights: None,
+        visible: true,
+    });
+    Ok(scene)
 }

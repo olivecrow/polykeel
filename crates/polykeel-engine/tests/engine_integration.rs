@@ -489,26 +489,19 @@ fn compact_selectors_and_failed_patch_are_atomic() {
     assert_eq!(s.revision(), Revision(2));
 }
 #[test]
-fn uv_and_texture_changes_do_not_regenerate_geometry() {
+fn texture_display_does_not_regenerate_geometry_or_add_uvs() {
     let mut s = load("windowed-wall");
     s.build().unwrap();
     let old = s.world().unwrap().part("post").unwrap().geometry_hash;
     let r = patch(
         &mut s,
-        "uv",
-        json!([{"op":"uv_project","part":"post","channel":"uv0","method":"box","output":"authored"},{"op":"uv_transform","part":"post","channel":"uv0","offset":[0.25,0.5]},{"op":"set_texture","material":"iron","slot":"albedo","texture":{"uri":"texture.png"}}]),
+        "view",
+        json!([{"op":"set_texture","material":"iron","slot":"albedo","texture":{"uri":"texture.png"}}]),
     );
     assert_eq!(r.recomputed_geometry, 0);
     let p = s.world().unwrap().part("post").unwrap();
     assert_eq!(p.geometry_hash, old);
-    let before = p.mesh.corner_uvs["uv0"][0];
-    patch(
-        &mut s,
-        "reset",
-        json!([{"op":"reset_uv_transform","part":"post","channel":"uv0"}]),
-    );
-    let after = s.world().unwrap().part("post").unwrap().mesh.corner_uvs["uv0"][0];
-    assert!((before - after - polykeel_core::DVec2::new(0.25, 0.5)).length() < 1e-9);
+    assert!(p.mesh.corner_uvs.is_empty());
 }
 #[test]
 fn uv_attachment_handoff_and_manual_bake_pairs() {
@@ -550,15 +543,11 @@ fn uv_attachment_handoff_and_manual_bake_pairs() {
     });
     fs::write(&path, manifest.to_string()).unwrap();
     let attach = json!({"op":"attach_uv","resource":"uv_file","part":"item","channel":"uv0"});
-    let result = patch(
-        &mut s,
-        "external",
-        json!([attach,{"op":"uv_transform","part":"item","channel":"uv0","offset":[0.5,0]}]),
-    );
+    let result = patch(&mut s, "external", json!([attach]));
     assert_eq!(result.recomputed_geometry, 0);
     let part = s.world().unwrap().part("item").unwrap();
     assert_eq!(part.mesh.corner_uvs["uv0"][0].x, 0.25);
-    assert_eq!(part.mesh.corner_uvs["uv0.transformed"][0].x, 0.75);
+    assert_eq!(part.mesh.corner_uvs.len(), 1);
     manifest["data"] = json!([[0, 0]]);
     fs::write(path, manifest.to_string()).unwrap();
     assert!(s.build().is_err());
@@ -569,7 +558,7 @@ fn uv_attachment_handoff_and_manual_bake_pairs() {
     patch(
         &mut s,
         "detach",
-        json!([{"op":"reset_uv_transform","part":"item","channel":"uv0"},{"op":"detach_uv","part":"item","channel":"uv0"}]),
+        json!([{"op":"detach_uv","part":"item","channel":"uv0"}]),
     );
     assert!(
         s.world()
@@ -672,27 +661,14 @@ fn capture_modes_styles_and_reference_layer() {
         fs::read(&plain.paths[0]).unwrap(),
         fs::read(&textured.paths[0]).unwrap()
     );
-    let projected = patch(
-        &mut s,
-        "project",
-        json!([{
-            "op":"uv_project","part":"wall","method":"box","channel":"uv0","output":"authored"
-        }]),
-    );
-    assert_eq!(projected.recomputed_geometry, 0);
-    let before = capture(&mut s, req.clone());
-    let shifted = patch(
-        &mut s,
-        "transform",
-        json!([{
-            "op":"uv_transform","part":"wall","channel":"uv0","offset":[0.3,0.4],"flip_u":true
-        }]),
-    );
-    assert_eq!(shifted.recomputed_geometry, 0);
-    let after = capture(&mut s, req);
-    assert_ne!(
-        fs::read(&before.paths[0]).unwrap(),
-        fs::read(&after.paths[0]).unwrap()
+    assert!(
+        s.world()
+            .unwrap()
+            .part("wall")
+            .unwrap()
+            .mesh
+            .corner_uvs
+            .is_empty()
     );
     assert_eq!(s.world().unwrap().part("wall").unwrap().geometry_hash, h);
 }
@@ -1423,8 +1399,15 @@ fn world_tile_phase_and_glb_audit_distinguish_placements_from_bytes() {
             "last":{"part":"post","transform":{"translation":[6,0,0]}}
         }
     });
-    let mut s = model(scene);
     let directory = Temp::new("stored");
+    let path = directory.0.join("legacy.json");
+    let mut scene = scene;
+    scene["schema_version"] = json!(1);
+    scene["scene_id"] = json!("archive");
+    fs::write(&path, scene.to_string()).unwrap();
+    let mut s = Session::new();
+    assert!(s.load_path(&path, false, None).is_err());
+    s.load_legacy_path(&path, false, None).unwrap();
     let path = s
         .compile(CompileRequest {
             output_dir: directory.0.clone(),
@@ -1471,7 +1454,9 @@ fn world_tile_phase_and_glb_audit_distinguish_placements_from_bytes() {
         .translation
         .x += 0.25;
     let mut invalid = Session::new();
-    invalid.load_inline(doc, None, false, None).unwrap();
+    let bad = directory.0.join("bad.json");
+    fs::write(&bad, serde_json::to_vec(&doc).unwrap()).unwrap();
+    invalid.load_legacy_path(&bad, false, None).unwrap();
     let problem = invalid.build().unwrap_err().to_string();
     assert!(
         problem.contains("last") && problem.contains("uv0"),

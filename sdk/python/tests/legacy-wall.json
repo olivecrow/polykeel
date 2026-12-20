@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "scene_id": "TiledWall",
+  "units": "m",
+  "nodes": {
+    "short.geometry": {
+      "op": "poly_build",
+      "vertices": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          2,
+          0
+        ],
+        [
+          0,
+          2,
+          0
+        ],
+        [
+          3,
+          2,
+          -0.2
+        ],
+        [
+          0,
+          2,
+          -0.2
+        ]
+      ],
+      "faces": [
+        [
+          0,
+          1,
+          2,
+          3
+        ],
+        [
+          3,
+          2,
+          4,
+          5
+        ]
+      ]
+    },
+    "long.geometry": {
+      "op": "poly_build",
+      "vertices": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          6,
+          0,
+          0
+        ],
+        [
+          6,
+          2,
+          0
+        ],
+        [
+          0,
+          2,
+          0
+        ],
+        [
+          6,
+          2,
+          -0.2
+        ],
+        [
+          0,
+          2,
+          -0.2
+        ]
+      ],
+      "faces": [
+        [
+          0,
+          1,
+          2,
+          3
+        ],
+        [
+          3,
+          2,
+          4,
+          5
+        ]
+      ]
+    }
+  },
+  "parts": {
+    "short": {
+      "geometry": "short.geometry",
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ]
+      },
+      "material": "brick",
+      "modifiers": [
+        {
+          "kind": "hard_edge",
+          "id": "hard_edge.1",
+          "enabled": true,
+          "selector": {
+            "domain": "edge",
+            "where": {
+              "geometric": {
+                "kind": "sharp",
+                "min_angle_deg": 30
+              }
+            }
+          }
+        },
+        {
+          "kind": "edge_finish",
+          "id": "edge_finish.1",
+          "enabled": true,
+          "width": 0,
+          "segments": 2,
+          "angle_deg": 30,
+          "weighted_normals": true
+        },
+        {
+          "kind": "uv_project",
+          "id": "uv_project.1",
+          "enabled": true,
+          "channel": "uv0",
+          "method": "box",
+          "tile_size": [
+            1,
+            1
+          ],
+          "output": "authored",
+          "space": "world",
+          "origin": [
+            0.125,
+            0.375,
+            -0.25
+          ],
+          "rotate_deg": 0,
+          "check_instance_phase": true
+        },
+        {
+          "kind": "uv_transform",
+          "id": "uv_transform.1",
+          "enabled": true,
+          "channel": "uv0",
+          "offset": [
+            0.5,
+            0.25
+          ]
+        }
+      ],
+      "material_overrides": [
+        {
+          "selector": {
+            "domain": "face",
+            "where": {
+              "geometric": {
+                "kind": "top"
+              }
+            },
+            "guard": {
+              "expected_count": 1
+            }
+          },
+          "material": "coping"
+        }
+      ]
+    },
+    "long": {
+      "geometry": "long.geometry",
+      "transform": {
+        "translation": [
+          3,
+          0,
+          0
+        ]
+      },
+      "material": "brick",
+      "modifiers": [
+        {
+          "kind": "hard_edge",
+          "id": "hard_edge.1",
+          "enabled": true,
+          "selector": {
+            "domain": "edge",
+            "where": {
+              "geometric": {
+                "kind": "sharp",
+                "min_angle_deg": 30
+              }
+            }
+          }
+        },
+        {
+          "kind": "edge_finish",
+          "id": "edge_finish.1",
+          "enabled": true,
+          "width": 0,
+          "segments": 2,
+          "angle_deg": 30,
+          "weighted_normals": true
+        },
+        {
+          "kind": "uv_project",
+          "id": "uv_project.1",
+          "enabled": true,
+          "channel": "uv0",
+          "method": "box",
+          "tile_size": [
+            1,
+            1
+          ],
+          "output": "authored",
+          "space": "world",
+          "origin": [
+            0.125,
+            0.375,
+            -0.25
+          ],
+          "rotate_deg": 0,
+          "check_instance_phase": true
+        },
+        {
+          "kind": "uv_transform",
+          "id": "uv_transform.1",
+          "enabled": true,
+          "channel": "uv0",
+          "offset": [
+            0.5,
+            0.25
+          ]
+        }
+      ],
+      "material_overrides": [
+        {
+          "selector": {
+            "domain": "face",
+            "where": {
+              "geometric": {
+                "kind": "top"
+              }
+            },
+            "guard": {
+              "expected_count": 1
+            }
+          },
+          "material": "coping"
+        }
+      ]
+    }
+  },
+  "materials": {
+    "brick": {
+      "base_color": [
+        0.68,
+        0.32,
+        0.2,
+        1
+      ],
+      "metallic": 0.0,
+      "roughness": 0.5,
+      "textures": {
+        "albedo": {
+          "uri": "tile.png"
+        }
+      }
+    },
+    "coping": {
+      "base_color": [
+        0.55,
+        0.54,
+        0.5,
+        1
+      ],
+      "metallic": 0.0,
+      "roughness": 0.5
+    }
+  }
+}

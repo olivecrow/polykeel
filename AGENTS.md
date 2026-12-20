@@ -15,3 +15,11 @@
 ## Working in PolyKeel
 
 Use [the quick start](AGENT.md) and [feature index](docs/usage.md). Build with `cargo build --locked --release -p polykeel-cli`. Run `cargo test --locked --release --workspace` and check the CLI from a fresh directory. Keep the executable and Python SDK revision paired. Preserve one-shot and session behavior.
+
+## Product boundary
+
+WorldYard gives production guidance. PolyKeel owns shape and visual inspection. UVKeel owns UV layout and UV checks. BakeKeel bakes mesh maps before texturing. Each runs independently.
+
+- Accept static scenes, mesh files, indexed buffers, selections, reference images and height samples. Edit geometry, topology, normals, static placement and reusable model parts. Return scenes, meshes, optional exchange records, diagnostics, inspection images and measured camera data.
+- Preserve imported corner streams, normals, slot IDs and existing appearance. Use color and existing image references for identification and inspection. Keep legacy UV recipes and PBR values behind read-only migration. Do not add projection, UV transforms, cross-mesh UV copying, material design, texture creation, animation, interactive brushes or engine components. Keep nested reuse limited to static geometry, placement and slot overrides.
+- Review each new CLI, schema, binding and export path against these limits. Reject unsupported writes before commit, including nested and compact forms. Test geometry and untouched neighbors, source bytes, attribute round trips, absent UVs, legacy snapshots, selection framing and renderer reuse. Verify standalone jobs with the packaged guides, examples and paired SDK. Report platform coverage and development-only changes.

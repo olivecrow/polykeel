@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk/python"))
-from polykeel import PolykeelSession, Scene, Sel, TileMapping, check_glb
+from polykeel import PolykeelSession, Scene, Sel, check_glb
 
 PIVOT = (0.25, 0, 0)
 
@@ -27,7 +27,6 @@ def bar(scene, name, height=2, segments=8):
         scene.poly_build(name, points, faces)
         .hard_edges(Sel.edges.sharp(45))
         .weighted_normals()
-        .uv_project()
     )
 
 
@@ -60,9 +59,9 @@ def ramp():
         [[a, a + 1, a + 3, a + 2] for a in (0, 2, 4)],
         face_tags=[["grip"], ["grip"], ["clear"]],
     )
-    scene.material("stone", (0.3, 0.32, 0.35)).material("steel", (0.7, 0.72, 0.75), metallic=0.8)
+    scene.material("stone", (0.3, 0.32, 0.35)).material("steel", (0.7, 0.72, 0.75))
     panel.scale([1.5, 1, 0.75]).rot_deg(0, 0, 15).at(3, 1, 0)
-    TileMapping().apply(panel, "stone")
+    panel.material("stone").hard_edges(Sel.edges.sharp(30)).weighted_normals()
     return scene
 
 
@@ -81,7 +80,7 @@ def studs(pk):
     if points.shortfall or not points:
         raise ValueError("reduce density or minimum distance")
     stud = scene.box("stud", [0.05, 0.02, 0.05], min=(-0.025, 0, -0.025))
-    TileMapping(space="local").apply(stud, "steel").place_instances(points)
+    stud.material("steel").hard_edges(Sel.edges.sharp(30)).weighted_normals().place_instances(points)
     return scene
 
 
@@ -97,7 +96,6 @@ def trim_source(*, clean=False):
     # Two coplanar triangles with a duplicated diagonal and an unused vertex.
     points = [(0, 0, 0), (2, 0, 0), (0, 0.2, 0), (2, 0.2, 0), (2, 0, 0), (0, 0.2, 0), (0, 0, 1)]
     trim = scene.poly_build("trim", points, [[0, 1, 2], [4, 3, 5]])
-    trim.uv_project(method="planar", axis="+Z")
     if clean:
         trim.cleanup()
     return scene
@@ -115,7 +113,7 @@ def cladding_source(gap=0.003):
     base = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, -1), (1, 1, -1)]
     donor = scene.poly_build("wall", base, faces).material("brick")
     donor.material_override(Sel.faces.role("face.1").expect(1), "metal")
-    donor.scale((2, 1, 1.5)).rot_deg(0, 28, 15).at(3, 1, 4).uv_project()
+    donor.scale((2, 1, 1.5)).rot_deg(0, 28, 15).at(3, 1, 4)
     # Both use the same rotated frame but different local coordinates and scales.
     plate = [
         (0.25, 0.2, 0),
@@ -128,13 +126,13 @@ def cladding_source(gap=0.003):
     local = [(4 * x + 2 * gap, y / 2, 0.75 * z + gap / 2) for x, y, z in plate]
     receiver = scene.poly_build("patch", local, faces)
     receiver.scale((0.5, 2, 2)).rot_deg(0, 28, 15).at(3, 1, 4)
-    receiver.smooth(150).uv_project("keep").uv_project("uv0", tile_size=2)
+    receiver.smooth(150)
     return scene, receiver
 
 
 def cladding():
     scene, patch = cladding_source()
-    patch.transfer_surface("wall", max_distance=0.005, uv_channels=["uv0"], materials=True)
+    patch.transfer_surface("wall", max_distance=0.005, materials=True)
     return scene
 
 
@@ -157,7 +155,7 @@ if __name__ == "__main__":
             pk.load_path(path)
             glb = pk.compile(dest)["geometry_path"]
             result = check_glb(
-                glb, scene=path, require_uv="uv0", allow_open=openings.get(recipe, [])
+                glb, scene=path, allow_open=openings.get(recipe, [])
             )
             if not result["passed"]:
                 raise RuntimeError(result["diagnostics"])

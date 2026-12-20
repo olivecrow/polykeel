@@ -467,57 +467,6 @@ pub enum PatchOp {
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },
-    UvProject {
-        part: PartId,
-        #[serde(deserialize_with = "wire::id")]
-        channel: String,
-        method: UvMethod,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tile_size: Option<TileSize>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        origin: Option<DVec3>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        axis: Option<ProjectionAxis>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        rotate_deg: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        space: Option<Space>,
-        output: UvOutput,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        check_instance_phase: Option<bool>,
-        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
-        extensions: Extensions,
-    },
-    UvTransform {
-        part: PartId,
-        #[serde(deserialize_with = "wire::id")]
-        channel: String,
-        #[serde(
-            default,
-            deserialize_with = "wire::opt_scale2",
-            skip_serializing_if = "Option::is_none"
-        )]
-        scale: Option<DVec2>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        offset: Option<DVec2>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        rotate_deg: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        flip_u: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        flip_v: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pivot: Option<DVec2>,
-        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
-        extensions: Extensions,
-    },
-    ResetUvTransform {
-        part: PartId,
-        #[serde(deserialize_with = "wire::id")]
-        channel: String,
-        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
-        extensions: Extensions,
-    },
     FreezeModifiers {
         part: PartId,
         through: ModifierId,
@@ -757,15 +706,12 @@ impl PatchRequest {
                     (None, None, Some(values)) if !values.is_empty() => {}
                     _ => return Err(invalid("use path and value or nonempty params")),
                 },
-                UvTransform {
-                    scale: None,
-                    offset: None,
-                    rotate_deg: None,
-                    flip_u: None,
-                    flip_v: None,
-                    ..
-                } => return Err(invalid("empty uv_transform")),
-                SetTexture { texture, .. } => texture.validate()?,
+                SetTexture { slot, texture, .. } => {
+                    if *slot != TextureSlot::Albedo {
+                        return Err(invalid("use inspect_asset to review existing PBR maps"));
+                    }
+                    texture.validate()?;
+                }
                 CollapseModifiers {
                     confirm_destructive: false,
                     ..
@@ -775,6 +721,11 @@ impl PatchRequest {
             if let InsertModifier { part, modifier, .. } | ReplaceModifier { part, modifier, .. } =
                 op
             {
+                if modifier.legacy_surface() {
+                    return Err(invalid(
+                        "UV authoring is unavailable. Use an external corner attachment.",
+                    ));
+                }
                 modifier.validate_syntax()?;
                 let check = |target: &EditTarget| -> Result<(), PolykeelError> {
                     if !matches!(target, EditTarget::Selector(_))
@@ -831,12 +782,7 @@ impl PatchRequest {
                         .remove(part)
                         .ok_or_else(|| invalid(format!("missing part {part}")))?;
                 }
-                SetTransform { part, .. }
-                | DetachUv { part, .. }
-                | UvProject { part, .. }
-                | UvTransform { part, .. }
-                | ResetUvTransform { part, .. }
-                | ThawCheckpoint { part, .. } => {
+                SetTransform { part, .. } | DetachUv { part, .. } | ThawCheckpoint { part, .. } => {
                     candidate.part(part)?;
                 }
                 SetMaterial { part, material, .. } => {

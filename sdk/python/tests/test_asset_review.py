@@ -306,8 +306,8 @@ class AssetReview(FileCase):
 
     def test_glb_seams_pivot_material_and_reflected_world_space(self):
         scene = pk.Scene("G")
-        scene.box("item", 1).uv_project().at(2, 3, 4)
-        glb = self.export(scene)
+        scene.box("item", 1).at(2, 3, 4)
+        glb = self.legacy_box(scene,"item")
         doc = deepcopy(glb.doc)
         node = doc["nodes"][0]
         node["scale"] = [-1, 1, 1]

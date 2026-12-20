@@ -64,13 +64,15 @@ Even a preview can raise `PolykeelError` if `transfer_surface` exceeds `max_dist
 | Turn a fin | `part.twist(90, axis="y", interval=(0, 2))` | Rotate sections about +Y. |
 | Cut a quad strip | `part.loop_cut((0, 4), .25)` | Split the ring a quarter along edge 0 → 4. |
 | Clean a flat trim | `part.cleanup()` | Repair, weld matching boundaries and merge safe triangle pairs. |
-| Copy nearby shading | `part.transfer_surface("wall", max_distance=.005, uv_channels=["uv0"])` | Sample world-space normals and named UVs within 5 mm. Add `materials=True` for slots. Positions stay fixed. |
+| Copy nearby shading | `part.transfer_surface("wall", max_distance=.005)` | Sample world-space normals within 5 mm. Add `materials=True` for slots. Positions stay fixed. |
 
 ## Tile and check LOD0
 
-- [Share a repeat across parts](../examples/tiled-wall/README.md) with `tile = TileMapping(tile_size=1, origin=(.125, .375, 0))` and `tile.apply(part, "brick")`. Returns the same handle with authored box UVs and finished normals. `TileMapping(space="world")` (default) enables `check_instance_phase` to reject mismatched UV phases on shared instances. Choose `space="local"` to move the repeat with each copy. `uv_project(output="preview")` supplies no export UVs.
+- [height_stamp](features/height_stamp.md) uses `part.height_stamp("f:0", "height.png", center=[0,0,0], direction=[0,0,1], up=[0,1,0], size=[1,1], height=.01)` on an existing selection.
+- [soft_move](features/soft_move.md) uses `part.soft_move("v:0", [0,.01,0], .02, falloff=.04)`. Use either edit on an indexed mesh or scene part.
+- Set [wall slots](../examples/tiled-wall/README.md) on each part and [exchange corners](exchange.md) with an external author if needed. Use [legacy snapshots](features/legacy_snapshot.md) for old recipes.
 - Export the loaded scene with `path = pk.compile("out")["geometry_path"]`. The GLB goes into a job subdirectory. Pass the returned path to `check_glb(path)`.
-- [Check the compiled file](../examples/file-check/README.md) with `reply = check_glb(path, require_uv="uv0", budgets={"placed_triangles": 48})`. This read-only SDK function runs the `check` job with `inputs.glb`. Read `reply["passed"]`, `reply["diagnostics"]` and `reply["result"]["cost"]`. No default budget. List intentional openings with `allow_open=["ribbon"]`.
+- [Check the compiled file](../examples/file-check/README.md) with `reply = check_glb(path, budgets={"placed_triangles": 48})`. This read-only SDK function runs the `check` job with `inputs.glb`. Read `reply["passed"]`, `reply["diagnostics"]` and `reply["result"]["cost"]`. No default budget. List intentional openings with `allow_open=["ribbon"]`.
 
 ## Place, copy or constrain
 

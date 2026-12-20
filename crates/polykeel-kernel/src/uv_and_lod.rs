@@ -333,13 +333,25 @@ pub fn make_projection_cage(low: &TriMesh, offset: f64) -> Result<TriMesh> {
     Ok(out)
 }
 
-/// Clip in projector-local coordinates against all six planes. UVs use XY.
+/// Clip in projector-local coordinates against all six planes without authoring a UV stream.
 /// Offset is measured in target space, independent of projector scale.
 pub fn project_decal(
     targets: &[&TriMesh],
     volume_transform: DMat4,
     volume_size: DVec3,
     normal_offset: f64,
+) -> Result<TriMesh> {
+    project_decal_compat(targets, volume_transform, volume_size, normal_offset, false)
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn project_decal_compat(
+    targets: &[&TriMesh],
+    volume_transform: DMat4,
+    volume_size: DVec3,
+    normal_offset: f64,
+    legacy_snapshot: bool,
 ) -> Result<TriMesh> {
     positive(&volume_size.to_array())?;
     if !volume_transform.is_finite()
@@ -392,7 +404,9 @@ pub fn project_decal(
                 });
                 out.indices.push(indices);
                 out.corner_normals.extend([n; 3]);
-                uvs.extend(q.map(|v| (v / volume_size).truncate() + 0.5));
+                if legacy_snapshot {
+                    uvs.extend(q.map(|v| (v / volume_size).truncate() + 0.5));
+                }
                 out.face_materials.push(
                     m.face_materials
                         .get(fi)
@@ -407,7 +421,9 @@ pub fn project_decal(
             }
         }
     }
-    out.corner_uvs.insert("uv0".into(), uvs);
+    if legacy_snapshot {
+        out.corner_uvs.insert("uv0".into(), uvs);
+    }
     out.validate()?;
     Ok(out)
 }

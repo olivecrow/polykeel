@@ -93,5 +93,22 @@ class FileCase(unittest.TestCase):
         self.pk.build()
         return Glb(self.pk.compile(self.out)["geometry_path"])
 
+    def legacy_glb(self, document):
+        """Exercise the compatibility reader with saved input, never the new authoring SDK."""
+        self.serial += 1
+        path = self.out / f"legacy{self.serial}.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        original = path.read_bytes()
+        self.pk.load_legacy_path(path)
+        result = Glb(self.pk.compile(self.out)["geometry_path"])
+        self.assertEqual(original, path.read_bytes())
+        return result
+
+    def legacy_box(self, scene, name):
+        doc = scene.to_dict()
+        doc["parts"][name].setdefault("modifiers", []).append(
+            dict(kind="uv_project", id="tile", enabled=True, channel="uv0", method="box", output="authored"))
+        return self.legacy_glb(doc)
+
     def assertVec(self, a, b, eps=1e-6):
         self.assertLessEqual(math.dist(a, b), eps, (a, b))

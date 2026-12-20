@@ -135,6 +135,8 @@ fn cage_proxy_and_decal() -> Result<()> {
     assert!((patch.surface_area()? - 1.).abs() < 1e-10);
     assert_eq!(patch.check_manifold_stats()?.boundary_edges, 4);
     assert!(patch.positions.iter().all(|p| p.z == 0.01));
+    assert!(patch.corner_uvs.is_empty());
+    let patch = project_decal_compat(&[&plane], DMat4::IDENTITY, V::ONE, 0.01, true)?;
     assert!(
         patch.corner_uvs["uv0"]
             .iter()

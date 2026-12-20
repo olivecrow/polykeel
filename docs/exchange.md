@@ -2,6 +2,8 @@
 
 Use this contract to pass a triangulated part to a UV author, return coordinates, then prepare paired geometry for a baker. [JSON Schema 2020-12](../schemas/v1/handoff.schema.json) defines the three existing records. The [door and handle](../examples/door/README.md) are a complete file example. You can read or prepare the records without installing the tools.
 
+For new models PolyKeel preserves corner attributes and accepts external attachments. Use [legacy recovery](features/legacy_snapshot.md) to freeze an old UV stack or PBR values into a separate file. Geometry, selection and inspection work without a sibling tool.
+
 ## Who produces each file?
 
 | Record or step | Producer | Consumer and evidence |

@@ -112,6 +112,9 @@ impl Session {
     /// fresh staging directory. Never replace an input or follow an output link.
     pub fn write_scene_bundle(&self, dir: &Path) -> Result<Vec<String>> {
         use std::io::Write;
+        if self.inputs.legacy_snapshot {
+            return Err(invalid("legacy snapshot is read-only. Export GLB or OBJ"));
+        }
         let out = dir.canonicalize().map_err(invalid)?;
         let mut doc = self.document()?.clone();
         let mut bundle = Bundle::default();

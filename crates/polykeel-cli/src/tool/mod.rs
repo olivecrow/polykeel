@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, path::Path};
 
 /// Bump together with the SDK when its required command contract changes.
 /// Release builds can have the same Cargo version across development revisions.
-pub const SDK_REVISION: u32 = 1;
+pub const SDK_REVISION: u32 = 2;
 pub const NAME: &str = "polykeel";
 pub const OPS: &[&str] = &["build", "check", "patch", "inspect", "compile"];
 
@@ -114,9 +114,12 @@ fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Rep
     } else {
         None
     };
-    session
-        .load_path(scene, false, None)
-        .map_err(|e| engine(e).at("inputs.scene"))?;
+    if job.op == "compile" && job.params["legacy_snapshot"] == true {
+        session.load_legacy_path(scene, false, None)
+    } else {
+        session.load_path(scene, false, None)
+    }
+    .map_err(|e| engine(e).at("inputs.scene"))?;
     check_cancel()?;
     match job.op.as_str() {
         "build" if job.params.get("list_overrides").is_some() => {
@@ -249,17 +252,23 @@ fn inspect(session: &mut Session, job: &Job, stage: &Path) -> Result<Report> {
         req["crease_mask_channel"] = json!("crease")
     }
     let v = serve::execute(session, "inspect", req, stage).map_err(native)?;
-    let paths = list(&v["paths"]);
-    let mut report = Report::new(
-        json!({"target":job.params["target"],"width_px":v["width"],"height_px":v["height"],"images":paths.len()}),
-    );
+    let paths = list(&v["paths"])
+        .iter()
+        .map(|path| relative(stage, path))
+        .collect::<Result<Vec<_>>>()?;
+    let result = json!({"target":job.params["target"],"width_px":v["width"],"height_px":v["height"],"images":paths.len(),
+        "captures":"captures.json","paths":paths,"cameras":v["cameras"],"samples":v["samples"],"backend":v["backend"],"adapter":v["adapter"],"warnings":v["warnings"]});
+    std::fs::write(stage.join("captures.json"), result.to_string())?;
+    let mut report = Report::new(result);
     for path in paths {
-        report.files.push(("image", relative(stage, path)?))
+        report.files.push(("image", path));
     }
+    report.files.push(("cameras", "captures.json".into()));
     Ok(report)
 }
 fn compile(session: &mut Session, job: &Job, stage: &Path) -> Result<Report> {
     let mut req = job.params.clone();
+    req.as_object_mut().unwrap().remove("legacy_snapshot");
     req["output_dir"] = json!(stage);
     let v = serve::execute(session, "compile", req, stage).map_err(native)?;
     let mut report =

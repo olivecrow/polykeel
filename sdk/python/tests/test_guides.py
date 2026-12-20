@@ -48,15 +48,10 @@ class Guides(FileCase):
             self.run_local(script, code=2)
             self.run_local([*script, f"out/{folder}"])
             self.run_local([*script, f"out/{folder}"], code=2)
-        wall = [sys.executable, "-B", "examples/tiled-wall/wall.py", "out/textured", "tile.png"]
-        self.run_local(wall, code=2)
-        self.assertFalse((self.out / "out/textured").exists())
-        from test_tiling import tile_png
-
-        (self.out / "tile.png").write_bytes(tile_png())
-        self.run_local(wall)
-        (exported,) = (self.out / "out/textured").glob("*/*.glb")
-        self.assertTrue(Glb(exported).doc["images"])
+        (exported,) = (self.out / "out/wall").glob("*/*.glb")
+        for mesh in Glb(exported).doc["meshes"]:
+            for prim in mesh["primitives"]:
+                self.assertNotIn("TEXCOORD_0", prim["attributes"])
         reply = json.loads(
             self.run_local(
                 [self.pk.exe_path, "check", "--request", "out/posts/budget.json", "--json"], code=3
@@ -104,14 +99,14 @@ class Guides(FileCase):
         methods = {"scatter_surface", "sample_path"}
         self.assertTrue(methods <= set(description["session"]["only"]))
         self.assertTrue(
-            modifiers | {"check_instance_phase", "check_glb", "grow_faces"}
+            modifiers | {"height_stamp", "soft_move", "legacy_snapshot", "check_glb", "grow_faces"}
             <= set(description["features"])
         )
         self.assertTrue(methods | modifiers <= set(self.pk.describe()["capabilities"]))
         index = (ROOT / "docs/operations.md").read_text(encoding="utf-8")
-        for name in methods | modifiers | {"TileMapping", "place_instances", "check_glb", "grow"}:
+        for name in methods | modifiers | {"height_stamp", "soft_move", "place_instances", "check_glb", "grow"}:
             self.assertIn(name + "(", index)
-        for feature, call in [("grow_faces", ".grow("), ("check_instance_phase", "TileMapping(")]:
+        for feature, call in [("grow_faces", ".grow("), ("height_stamp", ".height_stamp(")]:
             self.assertTrue(
                 any(feature in line and call in line for line in index.splitlines()), feature
             )
@@ -240,7 +235,7 @@ class Guides(FileCase):
         guides = [
             ROOT / "README.md",
             ROOT / "AGENT.md",
-            *(ROOT / "docs").glob("*.md"),
+            *(ROOT / "docs").rglob("*.md"),
             *(ROOT / "examples").glob("*/README.md"),
         ]
         for guide in guides:

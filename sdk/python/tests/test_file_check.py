@@ -43,7 +43,7 @@ class AuditTests(FileCase):
         glb = self.export(scene)
         path = scene.save(self.out / "paired.json")
         before = path.read_bytes(), glb.path.read_bytes()
-        good = check_glb(glb.path, scene=path, require_uv="uv0", budgets={"placed_triangles": 48})
+        good = check_glb(glb.path, scene=path, budgets={"placed_triangles": 48})
         self.assertTrue(good["passed"], good)
         cost = good["result"]["cost"]
         self.assertEqual(
@@ -58,11 +58,11 @@ class AuditTests(FileCase):
                 unique_triangles=12,
                 placed_vertices=96,
                 stored_vertices=24,
-                geometry_bytes=912,
+                geometry_bytes=720,
                 file_bytes=len(glb.data),
             ),
         )
-        self.assertEqual(sum(v["byteLength"] for v in glb.doc["bufferViews"]), 912)
+        self.assertEqual(sum(v["byteLength"] for v in glb.doc["bufferViews"]), 720)
         self.assertEqual({p["id"] for p in good["result"]["largest_parts"]}, glb.nodes.keys())
         self.assertEqual(good["result"]["largest_meshes"][0]["placed_triangles"], 48)
         self.assertEqual(good["result"]["skipped_checks"]["floor_gap"], "no selected scene check")
@@ -85,7 +85,7 @@ class AuditTests(FileCase):
 
     def test_open_intent_is_per_part_and_preview_does_not_count(self):
         scene = Scene("Strip")
-        scene.plane("ribbon", [1, 2]).uv_project(output="preview")
+        scene.plane("ribbon", [1, 2])
         scene.plane("hole", [1, 2]).at(3, 0, 0)
         glb = self.export(scene)
         bad = check_glb(glb.path, allow_open="ribbon", require_uv="uv0")
@@ -101,11 +101,11 @@ class AuditTests(FileCase):
 
     def test_split_streams_and_material_groups_count_once(self):
         glb = self.export(wall())
-        result = check_glb(glb.path, require_uv=["uv0"], allow_open=["short", "long"])
+        result = check_glb(glb.path, allow_open=["short", "long"])
         self.assertTrue(result["passed"], result)
         cost = result["result"]["cost"]
         self.assertEqual((cost["stored_vertices"], cost["stored_triangles"]), (16, 8))
-        self.assertEqual(cost["geometry_bytes"], 16 * 32 + 8 * 12)
+        self.assertEqual(cost["geometry_bytes"], 16 * 24 + 8 * 12)
         self.assertEqual(
             self.job(glb.path, 3, {"budgets": {"part_triangles": 3}})["diagnostics"][0]["count"], 2
         )
@@ -136,7 +136,7 @@ class AuditTests(FileCase):
             self.assertEqual(json.loads(reply.stdout)["error"]["field"], "inputs.glb")
 
     def test_reject_bad_streams_and_references_in_the_actual_file(self):
-        glb = self.export(posts())
+        glb = self.legacy_box(posts(), "post")
         (p,) = glb.primitives("post")
         a = p["attributes"]
         path = self.out / "broken.glb"
@@ -175,7 +175,7 @@ class AuditTests(FileCase):
             else:
                 p["targets"] = [{"POSITION": p["attributes"]["POSITION"]}]
             path = glb.write_variant(self.out / f"{kind}.glb", doc)
-            response = self.job(path, 1, dict(budgets={"geometry_bytes": 912}))
+            response = self.job(path, 1, dict(budgets={"geometry_bytes": 720}))
             self.assertEqual(response["error"]["code"], "CHECK_INCOMPLETE")
             self.assertEqual(response["error"]["field"], "inputs.glb")
             self.assertIn(kind, response["error"]["message"])
@@ -230,7 +230,7 @@ class AuditTests(FileCase):
             stored_triangles=12,
             stored_vertices=24,
             placed_vertices=96,
-            geometry_bytes=912,
+            geometry_bytes=720,
             file_bytes=len(solid.data),
         )
         self.assertTrue(check_glb(solid.path, budgets=limits)["passed"])
@@ -256,7 +256,7 @@ class AuditTests(FileCase):
         doc["meshes"].append(mesh)
         doc["nodes"][0]["mesh"] = 1
         path = glb.write_variant(self.out / "shared.glb", doc)
-        result = check_glb(path, require_uv="uv0")
+        result = check_glb(path)
         self.assertTrue(result["passed"], result)
         cost = result["result"]["cost"]
         self.assertEqual(
@@ -267,14 +267,14 @@ class AuditTests(FileCase):
                 cost["stored_vertices"],
                 cost["geometry_bytes"],
             ),
-            (24, 48, 12, 24, 912),
+            (24, 48, 12, 24, 720),
         )
 
     def test_material_texture_chain_and_uv_binding(self):
-        from test_tiling import tile_png
+        from test_tiling import tile_png, saved_wall
 
         (self.out / "tile.png").write_bytes(tile_png())
-        glb = self.export(wall(albedo="tile.png"))
+        glb = self.legacy_glb(saved_wall())
         opts = dict(require_uv="uv0", allow_open=["short", "long"])
         self.assertTrue(check_glb(glb.path, **opts)["passed"])
         for key, code in (

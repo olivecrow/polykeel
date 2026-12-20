@@ -160,6 +160,7 @@ impl Cut<'_> {
         sides: &Adjacency,
         plane: Bisect,
         outward: DVec3,
+        legacy_snapshot: bool,
     ) -> Result<()> {
         // Reverse the directed surviving half-edges. A simple cycle has one
         // predecessor and one successor at every vertex.
@@ -171,7 +172,11 @@ impl Cut<'_> {
             }
             let h = &sides.half_edges[hs[0]];
             let (a, b) = (sides.half_edges[h.next].vertex, h.vertex);
-            if next.insert(a, (b, h.face)).is_some() || !incoming.insert(b) {
+            if next
+                .insert(a, (b, h.face, sides.half_edges[h.next].corner))
+                .is_some()
+                || !incoming.insert(b)
+            {
                 return Err(Invalid("branched cut; move the plane or disable cap"));
             }
         }
@@ -181,9 +186,13 @@ impl Cut<'_> {
             DVec3::X
         }))?;
         let v = outward.cross(u);
-        let channels = authored_channels(&self.out);
+        let channels = if legacy_snapshot {
+            authored_channels(&self.out)
+        } else {
+            BTreeSet::new()
+        };
         let mut rings: Vec<Vec<DVec2>> = vec![];
-        while let Some((&start, &(_, adjacent))) = next.first_key_value() {
+        while let Some((&start, &(_, adjacent, _))) = next.first_key_value() {
             let mut face = new_face(
                 &mut self.out,
                 adjacent,
@@ -195,14 +204,23 @@ impl Cut<'_> {
             let mut ring = vec![];
             let mut a = start;
             loop {
-                let (b, _) = next
+                let (b, side, idx) = next
                     .remove(&a)
                     .ok_or(Invalid("open cut; disable cap or close the source"))?;
                 let p = self.out.vertices[a as usize] - plane.point;
                 let uv = DVec2::new(p.dot(u), p.dot(v));
                 ring.push(uv);
                 face.vertices.push(a);
-                face.corners.push(corner(&channels, uv, None));
+                face.corners.push(if legacy_snapshot {
+                    corner(&channels, uv, None)
+                } else {
+                    let src = self.out.faces[side].corners.get(idx);
+                    CornerAttr {
+                        uvs: src.map(|c| c.uvs.clone()).unwrap_or_default(),
+                        color: src.and_then(|c| c.color),
+                        normal: None,
+                    }
+                });
                 self.out.mesh.hard_edges.insert(edge_key(a, b));
                 if !channels.is_empty() {
                     self.out.mesh.uv_seams.insert(edge_key(a, b));
@@ -301,6 +319,12 @@ fn needs_triangles(points: &[DVec3], face: &PolyFace) -> bool {
 /// Clip one side. Cuts share vertices, never corner values. Cap only newly
 /// exposed loops. Reject stale UV indices before any topology change.
 pub fn bisect(input: &Generated, plane: Bisect) -> Result<Generated> {
+    bisect_compat(input, plane, false)
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn bisect_compat(input: &Generated, plane: Bisect, legacy_snapshot: bool) -> Result<Generated> {
     let before = input.adjacency()?;
     if !plane.point.is_finite()
         || (!plane.cap && (plane.cap_material.is_some() || plane.tag.is_some()))
@@ -348,7 +372,7 @@ pub fn bisect(input: &Generated, plane: Bisect) -> Result<Generated> {
     cut.sides(plane.keep_coplanar)?;
     let sides = cut.out.adjacency()?;
     if plane.cap {
-        cut.caps(&before, &sides, plane, -inward)?;
+        cut.caps(&before, &sides, plane, -inward, legacy_snapshot)?;
     }
     cut.finish(&sides)
 }

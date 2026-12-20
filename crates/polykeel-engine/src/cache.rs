@@ -119,6 +119,7 @@ pub(crate) enum Output {
 pub(crate) struct CachedNode {
     pub hash: ContentHash,
     pub output: Arc<Output>,
+    pub imported_materials: BTreeMap<MaterialSlotId, MaterialDef>,
 }
 
 #[derive(Clone, Default)]

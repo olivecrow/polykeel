@@ -1,6 +1,6 @@
 # Small world details
 
-With a [source build](../../README.md#build-the-lamp), run from the checkout root into a new folder. [details.py](details.py) writes seven editable scenes, reloads them, exports GLBs and [checks](../file-check/README.md) each file with `uv0` required. The recipes use PolyKeel and its Python SDK, which needs only the standard library.
+With a [source build](../../README.md#build-the-lamp), run from the checkout root into a new folder. [details.py](details.py) writes seven editable scenes, reloads them, exports GLBs and [checks](../file-check/README.md) each file without generating UVs. The recipes use PolyKeel and its Python SDK, which needs only the standard library.
 
 ```sh
 python examples/world-details/details.py out/details
@@ -73,10 +73,10 @@ The trim loses one unused position, two duplicate positions and one diagonal. It
 
 ## Transfer a corner patch
 
-`patch.transfer_surface("wall", max_distance=.005, uv_channels=["uv0"], materials=True)` samples another active part in the same scene. The limit is a positive world distance in meters. Defaults copy only normals. Choose named channels, `materials=True` or `normals=False` to narrow the selection. Positions, topology and unselected channels stay fixed.
+`patch.transfer_surface("wall", max_distance=.005, materials=True)` samples another active part in the same scene. The limit is a positive world distance in meters. Defaults copy only normals. Choose `materials=True` or `normals=False` to narrow the selection. Positions, topology and unselected channels stay fixed.
 
-- Sample each receiving corner on the closest world triangle. Interpolate normals and UVs barycentrically. Ties prefer the aligned face normal, then the face interior and triangle order. A material slot uses the centroid of the largest triangle in each receiving polygon. Later overrides win. Split faces at material boundaries before transfer.
-- The rotated, nonuniformly scaled parts share two sharp corners. Eight receiving corners keep their separate UVs and normals. Two materials transfer and `keep` stays unchanged. Maximum hit distance is about 4.243 mm. At 4 mm the whole edit fails with `ATTACHMENT_UNRESOLVED`. Align the parts or change the limit deliberately.
-- Use an authored source channel and a writable target channel. Check names or detach an external target binding on `UV_REBIND_REQUIRED`. Avoid cycles. Each instance shares its source mesh. Use separate parts for different correspondences.
+- Sample each receiving corner on the closest world triangle. Interpolate normals barycentrically. Ties prefer the aligned face normal, then the face interior and triangle order. A material slot uses the centroid of the largest triangle in each receiving polygon. Later overrides win. Split faces at material boundaries before transfer.
+- The rotated, nonuniformly scaled parts share two sharp corners. Eight receiving corners receive split normals. Two material slots transfer. No UVs are added. Maximum hit distance is about 4.243 mm. At 4 mm the whole edit fails with `ATTACHMENT_UNRESOLVED`. Align the parts or change the limit deliberately.
+- Use [external UV exchange](../../docs/exchange.md) for layout. Avoid cycles. Each instance shares its source mesh. Use separate parts for different correspondences.
 
 [Tests](../../sdk/python/tests/) read the actual GLBs and cover identity inputs, invalid edits, repeatability, spacing, seams, guarded previews and cache invalidation.

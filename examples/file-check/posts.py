@@ -6,12 +6,12 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk/python"))
-from polykeel import PolykeelSession, Scene, TileMapping, check_glb
+from polykeel import PolykeelSession, Scene, check_glb
 
 
 def posts():
     scene = Scene("Bollards")
-    post = TileMapping(space="local").apply(scene.box("post", [0.2, 1, 0.2]))
+    post = scene.box("post", [0.2, 1, 0.2]).smooth(30)
     for x in (1, 2, 3):
         post.instance_at((x, 0, 0))
     return scene
@@ -34,11 +34,11 @@ if __name__ == "__main__":
         interface_version=1,
         request_id="verify-posts",
         inputs=dict(scene=scene.name, glb=Path(path).relative_to(dest).as_posix()),
-        params=dict(require_uv=["uv0"], budgets=budgets),
+        params=dict(budgets=budgets),
     )
     (dest / "budget.json").write_text(json.dumps(job, indent=2) + "\n", encoding="utf-8")
     result = check_glb(
-        path, scene=scene, require_uv="uv0", budgets=budgets, output_dir=dest / "details"
+        path, scene=scene, budgets=budgets, output_dir=dest / "details"
     )
     print(path, result["result"]["cost"])
     print(result["passed"], result["diagnostics"])

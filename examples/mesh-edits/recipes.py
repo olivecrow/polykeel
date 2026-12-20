@@ -15,7 +15,7 @@ def strip(scene):
 
 def bend():
     scene = Scene("Bend")
-    strip(scene).uv_project(method="planar", axis="+Y").curve_deform(
+    strip(scene).curve_deform(
         [(0, 0, 0), (0, 0, 1), (1, 0, 1)], axis="+Z", source=(0, 2))
     return scene
 
@@ -48,7 +48,7 @@ def bridge():
     points = [(x, y, z) for z in (0, 1) for x, y in ring]
     bottom, top = list(range(8)), list(range(8, 16))
     shell = scene.poly_build("shell", points, [bottom[::-1], top])
-    shell.uv_project().bridge_loops(bottom, [10, 9, 8, 15, 14, 13, 12, 11],
+    shell.bridge_loops(bottom, [10, 9, 8, 15, 14, 13, 12, 11],
                                     offset=2, reverse=True, material="side", tag="join")
     return scene
 
@@ -56,7 +56,7 @@ def bridge():
 def bisect():
     scene = Scene("Bisect")
     scene.material("cut", [.8, .6, .25])
-    scene.box("block", 1).uv_project().bisect(
+    scene.box("block", 1).bisect(
         [.5, 0, 0], "+X", space="local", cap=True, cap_material="cut", tag="sawn")
     return scene
 

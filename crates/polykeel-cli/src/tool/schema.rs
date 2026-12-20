@@ -75,7 +75,10 @@ pub fn describe(doc: &mut Value) {
             .map(|name| json!(name)),
     );
     doc["session"] = json!({"protocol_versions":[1],"sequential":"serve --stdio --sequential","inspect_reuse":"reused_images","load_preview":["asset","preview","out_dir"],"only":["load","query","status","cancel","close","sample_path","scatter_surface"]});
-    doc["modeling"] = json!({"index":"docs/operations.md","python":"sdk/python/polykeel.py"});
+    doc["inspection"] = json!({"targets":["vertex","edge","face","mesh"],"styles":["simple_lit","wireframe","lit_wire","textured_lit","textured_wire"],"indexed":true,"isolate":true,"cameras":"result.cameras","manifest":"captures.json"});
+    doc["modeling"] = json!({"index":"docs/operations.md","python":"sdk/python/polykeel.py",
+"height_stamp":{"kind":"mesh_edit","op":"height_stamp","image":"png_hex","max_bytes":8388608,"max_side":4096,"required":["target","center","direction","up","size","height","png_hex"],"optional":["falloff","midlevel"]},
+"indexed":["mesh_edit","soft_move","inspect"],"transfer_surface":["normals","materials"],"legacy_snapshot":"compile.params.legacy_snapshot"});
     doc["prefabs"] = json!({"capture_paths":true,"guide":"docs/features/nested_prefabs.md","list":"build params.list_overrides","edit":"patch params.ops","session_save":"compile format=scene","ops":["override","apply_override","revert_override","make_unique","create_variant","unpack","unpack_all","edit_group"]});
     doc["formats"] = json!(["scene_v1", "patch_v1", "glb", "obj", "indexed", "png"]);
     doc["asset"] = json!({"input":"inputs.asset","check":"params.review","inspect":"params.preview","guide":"docs/asset-review.md"});
@@ -172,7 +175,7 @@ fn preview_options() -> Value {
         json!({"path":text(),"channel":{"enum":["r","g","b","a"]}}),
         &["path", "channel"],
     );
-    let scalar = json!({"anyOf":[text(),map,{"type":"number","minimum":0,"maximum":1}]});
+    let scalar = json!({"anyOf":[text(),map]});
     let material = object(
         json!({
             "base_color":{"anyOf":[text(),{"type":"array","minItems":3,"maxItems":4,
@@ -361,7 +364,7 @@ pub fn spec(op: &str) -> Spec {
             ];
             (
                 object(
-                    json!({"ops":{"type":"array","minItems":1,"description":"Inline v1 patch ops instead of inputs.patch. See describe --feature nested_prefabs --json.","items":{"type":"object","required":["op"],"properties":{"op":text()}}},"scene_sha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9A-Fa-f]{64}$","description":"Guard the input scene bytes with their SHA-256 hex digest."}}),
+                    json!({"ops":{"type":"array","minItems":1,"description":"Inline schema v1 ops. See schemas/v1/patch.schema.json and describe --feature height_stamp --json.","items":{"type":"object","required":["op"],"properties":{"op":text()}}},"scene_sha256":{"type":"string","minLength":64,"maxLength":64,"pattern":"^[0-9A-Fa-f]{64}$","description":"Guard the input scene bytes with their SHA-256 hex digest."}}),
                     &[],
                 ),
                 object(
@@ -371,14 +374,23 @@ pub fn spec(op: &str) -> Spec {
             )
         }
         "inspect" => {
-            writes = &["PNG", "captures.json for assets", "keel_result.json"];
+            writes = &["PNG", "captures.json", "keel_result.json"];
             inputs["properties"]["asset"] = source_input();
             inputs["required"] = json!([]);
             inputs["oneOf"] = json!([{"required":["scene"]},{"required":["asset"]}]);
+            let target = json!({"oneOf":[text(),names,{"type":"object"}],"description":"Part, placement path, part/v:0, part/e:0, part/f:0, selector or element reference"});
+            let side = json!({"type":"integer","minimum":1});
+            let positive = json!({"type":"number","exclusiveMinimum":0});
             let scene = object(
-                json!({"target":{"oneOf":[text(),names],"description":"Part ID or list of part IDs"},
-                "direction":{"enum":["front","back","right","left","top","bottom","iso_fr","iso_fl","iso_br","iso_bl"],"default":"iso_fr"},
-                "preset":{"enum":["quick384","vision512","detail768","review1024","showcase1080","sheet4"],"default":"quick384"},
+                json!({"target":target,"views":names,
+                "direction":{"oneOf":[{"enum":["front","back","right","left","top","bottom","iso_fr","iso_fl","iso_br","iso_bl"]},{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}]},
+                "style":{"enum":["simple_lit","wireframe","lit_wire","textured_lit","textured_wire"]},
+                "size":{"oneOf":[side,{"type":"array","items":side,"minItems":2,"maxItems":2}]},
+                "preset":{"enum":["quick384","vision512","detail768","review1024","showcase1080","sheet4","custom"],"default":"quick384"},
+                "isolate":{"type":"boolean"},"hide":strings(),"context_rings":count(),"visibility":{"enum":["scene","isolate","ghost"]},
+                "projection":{"enum":["perspective","orthographic"]},"distance":{"oneOf":[positive,{"const":"auto"}]},
+                "space":{"enum":["world","local"]},"ortho_height":positive,"fov_deg":positive,"padding":{"type":"number","minimum":0},
+                "frame":{"enum":["target","target_and_context"]},"wire_width":positive,"wire_color":{"oneOf":[text(),{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4}]},"wire_opacity":{"type":"number","minimum":0,"maximum":1},"wire_scope":{"enum":["polygon","triangle","selected"]},
                 "mode":{"enum":["clay","material_preview","wireframe","control_cage","face_normal","hard_edge","crease_mask","part_id","error_overlay","depth","x_ray"],"default":"clay"}}),
                 &["target"],
             );
@@ -388,8 +400,22 @@ pub fn spec(op: &str) -> Spec {
                     "then":{"properties":{"params":parameters}}}));
             }
             let before = object(
-                json!({"target":{"oneOf":[text(),names]},"width_px":count(),"height_px":count(),"images":count()}),
-                &["target", "width_px", "height_px", "images"],
+                json!({"target":target,"width_px":count(),"height_px":count(),"images":count(),
+                    "captures":text(),"paths":strings(),"cameras":{"type":"array","items":{"type":"object","required":["views"]}},
+                    "samples":count(),"backend":text(),"adapter":text(),"warnings":strings()}),
+                &[
+                    "target",
+                    "width_px",
+                    "height_px",
+                    "images",
+                    "captures",
+                    "paths",
+                    "cameras",
+                    "samples",
+                    "backend",
+                    "adapter",
+                    "warnings",
+                ],
             );
             let after = object(
                 json!({"images":count(),"captures":text(),"adapter":text(),"backend":text(),"warnings":strings()}),
@@ -416,6 +442,7 @@ pub fn spec(op: &str) -> Spec {
                     json!({"format":{"enum":["glb","obj"],"default":"glb"},"preset":{"enum":["gltf","unity","unreal","godot"],"default":"gltf"},
               "base_name":{"type":"string","default":"","description":"File stem. Empty uses the scene name."},
               "pivot":{"enum":["preserve","origin","bottom_center","bounds_center"],"default":"preserve"},
+              "legacy_snapshot":{"type":"boolean","default":false,"description":"Read old UV and PBR recipes only to export a static copy."},
               "embed_textures":{"type":"boolean","default":true},
               "uv_handoff":strings(),"bake_handoff":{"type":"array","items":pair}}),
                     &[],

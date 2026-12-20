@@ -295,9 +295,7 @@ pub fn soft_move_masked(
         if w == 0. {
             continue;
         }
-        *p = pivot
-            + DQuat::IDENTITY.slerp(rotation, w) * (DVec3::ONE.lerp(scale, w) * (*p - pivot))
-            + w * translation;
+        *p = proportional_point(*p, translation, rotation, scale, pivot, w);
     }
     deformed(m, pts)
 }
@@ -647,4 +645,117 @@ pub(crate) fn weld_compatible(
         return Err(error(Code::NonManifold, "invalid weld fan"));
     }
     Ok((out, stats, ids))
+}
+
+fn proportional_point(
+    p: DVec3,
+    translation: DVec3,
+    rotation: DQuat,
+    scale: DVec3,
+    pivot: DVec3,
+    w: f64,
+) -> DVec3 {
+    pivot
+        + DQuat::IDENTITY.slerp(rotation, w) * (DVec3::ONE.lerp(scale, w) * (p - pivot))
+        + w * translation
+}
+
+/// Use resident component labels and journal only affected positions. A regular grid
+/// bounds the nearest-seed search to cells that can contribute to the falloff.
+pub fn soft_move_indexed(
+    m: &mut polykeel_mesh::EditableMesh<'_>,
+    seeds: &VertexSet,
+    translation: DVec3,
+    rotation: DQuat,
+    scale: DVec3,
+    pivot: DVec3,
+    mask: &SpatialFalloffMask,
+) -> Result<()> {
+    let MaskShape::Sphere { radius, .. } = mask.shape else {
+        return Err(Invalid("soft_move needs a radius"));
+    };
+    let span = radius + mask.falloff;
+    if radius <= 0.
+        || mask.falloff < 0.
+        || !(0.0..=1.).contains(&mask.strength)
+        || seeds.is_empty()
+        || !span.is_finite()
+        || !mask.preserve.is_empty()
+        || mask.invert
+        || !rotation.is_normalized()
+        || !pivot.is_finite()
+        || !translation.is_finite()
+        || !scale.is_finite()
+        || scale.min_element() <= 0.
+    {
+        return Err(Invalid("invalid indexed soft_move"));
+    }
+    let cell = |p: DVec3| (p / span).floor().as_i64vec3().to_array();
+    let root = |i| {
+        if mask.distance == DistanceMode::Connected {
+            m.island(i)
+        } else {
+            Ok(0)
+        }
+    };
+    let mut grid = HashMap::<_, Vec<DVec3>>::new();
+    let mut min = DVec3::splat(f64::INFINITY);
+    let mut max = -min;
+    for &i in seeds {
+        let p = m.point(i).ok_or(Invalid("unknown soft_move seed"))?;
+        min = min.min(p);
+        max = max.max(p);
+        grid.entry((root(i)?, cell(p))).or_default().push(p);
+    }
+    // Use the resident tree, including moved and newly added vertices.
+    // For broad edits avoid allocating another mesh-sized index list.
+    let bounds = polykeel_core::Aabb3 {
+        min: min - DVec3::splat(span),
+        max: max + DVec3::splat(span),
+    };
+    let ids: Box<dyn Iterator<Item = u32> + '_> = match m.candidates(bounds, true, 65536) {
+        Some(v) => Box::new(v.into_iter()),
+        None => Box::new(m.vertex_ids()),
+    };
+    let mut moves = Vec::new();
+    for i in ids {
+        let p = m.point(i).unwrap();
+        let [x, y, z] = cell(p);
+        let island = root(i)?;
+        let mut d2 = if seeds.contains(&i) {
+            0.
+        } else {
+            f64::INFINITY
+        };
+        if d2 > 0. {
+            'search: for a in x.saturating_sub(1)..=x.saturating_add(1) {
+                for b in y.saturating_sub(1)..=y.saturating_add(1) {
+                    for c in z.saturating_sub(1)..=z.saturating_add(1) {
+                        if let Some(points) = grid.get(&(island, [a, b, c])) {
+                            for &q in points {
+                                d2 = d2.min(p.distance_squared(q));
+                                if d2 <= radius * radius {
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let w = mask.weight(d2.sqrt() - radius);
+        if w > 0. {
+            let position = proportional_point(p, translation, rotation, scale, pivot, w);
+            if position != p {
+                moves.push(MeshEdit::MoveVertex {
+                    vertex: i,
+                    position,
+                });
+            }
+        }
+    }
+    if moves.is_empty() {
+        return Ok(());
+    }
+    crate::apply_local_edits(m, &moves)
 }

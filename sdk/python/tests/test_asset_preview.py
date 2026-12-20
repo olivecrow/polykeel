@@ -26,8 +26,8 @@ def dimensions(path):
 class AssetPreview(FileCase):
     def cube(self):
         scene = pk.Scene("Subject")
-        scene.box("block", 1).uv_project()
-        path = self.export(scene).path
+        scene.box("block", 1)
+        path = self.legacy_box(scene,"block").path
         self.pk.load_asset(path)
         return path
 
@@ -163,7 +163,7 @@ class AssetPreview(FileCase):
             with self.assertRaises(pk.PolykeelError):
                 self.pk.inspect_asset(self.out/"miss", views=[bad])
 
-    def test_channel_maps_and_scalar_equivalence(self):
+    def test_channel_maps_and_packed_equivalence(self):
         self.cube()
         mask = constant_map(self.out/"packed.png", [255, 0, 0, 255])
         color = constant_map(self.out/"base.png", [220, 16, 44, 255])
@@ -173,8 +173,8 @@ class AssetPreview(FileCase):
         packed = dict(base_color=color, metallic=channel("r"), smoothness=channel("a"),
                       ao=channel("g"))
         alts = [
-            dict(base_color=color, metallic=1, roughness=0, ao=channel("g")),
-            dict(base_color=color, metallic=1, smoothness=1, ao=channel("g")),
+            dict(base_color=color, metallic=channel("a"), roughness=channel("g"), ao=channel("g")),
+            dict(base_color=color, metallic=channel("a"), smoothness=channel("r"), ao=channel("g")),
             dict(packed, ao=channel("a")),
             dict(packed, metallic=channel("b")),
             dict(packed, smoothness=channel("g")),
@@ -205,7 +205,8 @@ class AssetPreview(FileCase):
         self.assertEqual(len(json.loads(Path(job["manifest"]).read_bytes())["cameras"]), 4)
         for error in [dict(views=[dict(focus=dict(group="absent"))]),
                       dict(lights=[[0, 0, 0]]), dict(views=[]),
-                      dict(materials={"*": {"smoothness": .5, "roughness": .1}}),
+                      dict(materials={"*": {"metallic": .5}}),
+                      dict(materials={"*": {"smoothness": photo, "roughness": photo}}),
                       dict(compare=[{"asset": "missing.glb"}]),
                       dict(views=["back", dict(reference="missing-image.png")])]:
             with self.assertRaises(pk.PolykeelError):

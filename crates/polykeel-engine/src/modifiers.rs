@@ -3,7 +3,7 @@ use SelectorDomain as Domain;
 use k::Generated;
 use polykeel_mesh::EditableMesh;
 use selector::{Context, vertices};
-fn fall_curve(c: FalloffCurve) -> k::Falloff {
+pub(crate) fn fall_curve(c: FalloffCurve) -> k::Falloff {
     match c {
         FalloffCurve::Linear => k::Falloff::Linear,
         FalloffCurve::Smoothstep => k::Falloff::Smoothstep,
@@ -378,6 +378,7 @@ pub fn uses_world_space(op: &ModifierDef) -> bool {
     )
 }
 pub struct Stack<'a> {
+    pub legacy_snapshot: bool,
     pub id: &'a PartId,
     pub part: &'a PartDef,
     pub transform: Transform3,
@@ -870,7 +871,7 @@ impl Stack<'_> {
                 tag,
                 ..
             } => {
-                *m = k::bridge_loops(
+                *m = k::bridge_loops_compat(
                     m,
                     first,
                     second,
@@ -878,6 +879,7 @@ impl Stack<'_> {
                     *reverse,
                     material.as_ref(),
                     tag.as_deref(),
+                    self.legacy_snapshot,
                 )?;
             }
             M::Bisect {
@@ -901,7 +903,7 @@ impl Stack<'_> {
                 } else {
                     (*point, *normal)
                 };
-                *m = k::bisect(
+                *m = k::bisect_compat(
                     m,
                     k::Bisect {
                         point,
@@ -912,6 +914,7 @@ impl Stack<'_> {
                         cap_material: cap_material.as_ref(),
                         tag: tag.as_deref(),
                     },
+                    self.legacy_snapshot,
                 )?;
             }
             M::MeshEdit { edits, .. } => {

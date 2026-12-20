@@ -16,7 +16,7 @@ sys.path.insert(0, "sdk/python")
 from polykeel import check_glb
 
 glb, = Path("out/posts").glob("*/Bollards.glb")
-reply = check_glb(glb, require_uv="uv0", budgets={"placed_triangles": 48})
+reply = check_glb(glb, budgets={"placed_triangles": 48})
 assert reply["passed"]
 print(reply["result"]["cost"])
 ```
@@ -32,8 +32,8 @@ print(reply["result"]["cost"])
 | `scene_vertices` | 32 | Evaluated positions before export splits, including instances. Requires a paired scene. |
 | `stored_vertices` | 24 | Stored POSITION records after normal, UV or color splits. |
 | `placed_vertices` | 96 | Split vertices summed over placements. |
-| `geometry_bytes` | 912 | Stored attribute and index streams. |
-| `file_bytes` | 2728 | Entire fixture GLB, including JSON and padding. Read the actual file size for your build. |
+| `geometry_bytes` | 720 | Stored attribute and index streams. |
+| `file_bytes` | Read from disk | Entire fixture GLB, including JSON and padding. Read the actual file size for your build. |
 
 All rows except `scene_vertices` accept optional nonnegative integer limits in `params.budgets`. No inferred limits. `largest_meshes` ranks by placed triangles. Separate mesh indices can share physical bytes. Use `output_dir` to retain `audit.json` with all parts, meshes, findings and scene diagnostics, plus `keel_result.json`, on exit 0 or 3. The CLI shows up to five contributors, two diagnostic groups and five file IDs per group.
 

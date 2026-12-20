@@ -118,6 +118,73 @@ impl Direct<'_> {
             ids(t, Domain::Edge)?.into_iter().map(edge).collect()
         };
         let edits: Vec<_> = match edit {
+            HeightStamp {
+                target: t,
+                png_hex,
+                center,
+                direction,
+                up,
+                size,
+                height,
+                falloff,
+                midlevel,
+                ..
+            } => {
+                let (domain, ids) = target(t)?;
+                let vertices = selector::indexed_vertices(m, domain, &ids)?;
+                let (w, h, pixels) = io::height_image(png_hex)?;
+                let n = direction
+                    .try_normalize()
+                    .ok_or_else(|| invalid("zero stamp direction"))?;
+                let right = up
+                    .cross(n)
+                    .try_normalize()
+                    .ok_or_else(|| invalid("parallel stamp up"))?;
+                let vertical = n.cross(right);
+                let mut moves = vec![];
+                let mut covered = false;
+                for vertex in vertices {
+                    let p = m
+                        .point(vertex)
+                        .ok_or_else(|| invalid("unknown stamp vertex"))?;
+                    let q = p - *center;
+                    let uv = DVec2::new(q.dot(right), -q.dot(vertical)) / *size + DVec2::splat(0.5);
+                    if !uv.is_finite() {
+                        return Err(invalid("invalid stamp coordinates"));
+                    }
+                    let edge = uv.min(DVec2::ONE - uv).min_element();
+                    if edge < 0. {
+                        continue;
+                    }
+                    covered = true;
+                    let x = uv.x * (w - 1) as f64;
+                    let y = uv.y * (h - 1) as f64;
+                    let i = x.floor() as usize;
+                    let j = y.floor() as usize;
+                    let row = |b: usize| {
+                        let a = pixels[b * w + i] as f64;
+                        a + (pixels[b * w + (i + 1).min(w - 1)] as f64 - a) * x.fract()
+                    };
+                    let value = (row(j) + (row((j + 1).min(h - 1)) - row(j)) * y.fract()) / 65535.;
+                    let fade = if *falloff == 0. {
+                        1.
+                    } else {
+                        (2. * edge / *falloff).min(1.)
+                    };
+                    let position =
+                        p + n * ((*height) * (value - *midlevel) * fade * fade * (3. - 2. * fade));
+                    if position != p {
+                        moves.push(K::MoveVertex { vertex, position });
+                    }
+                }
+                if !covered {
+                    return Err(invalid("height_stamp misses selection"));
+                }
+                if moves.is_empty() {
+                    return Ok(());
+                }
+                moves
+            }
             AddVertex { position, .. } => vec![K::AddVertex(*position)],
             MoveVertex {
                 target,

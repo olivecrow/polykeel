@@ -22,15 +22,6 @@
       "geometry": "block.geometry",
       "modifiers": [
         {
-          "kind": "uv_project",
-          "id": "uv_project.1",
-          "enabled": true,
-          "channel": "uv0",
-          "method": "box",
-          "tile_size": 1,
-          "output": "authored"
-        },
-        {
           "kind": "bisect",
           "id": "bisect.1",
           "enabled": true,
@@ -61,9 +52,7 @@
         0.6,
         0.25,
         1
-      ],
-      "metallic": 0.0,
-      "roughness": 0.5
+      ]
     }
   }
 }

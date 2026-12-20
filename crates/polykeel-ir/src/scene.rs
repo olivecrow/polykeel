@@ -1579,6 +1579,21 @@ pub enum MeshEdit {
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },
+    HeightStamp {
+        target: EditTarget,
+        png_hex: String,
+        center: DVec3,
+        direction: DVec3,
+        up: DVec3,
+        size: DVec2,
+        height: f64,
+        #[serde(default, deserialize_with = "wire::unit")]
+        falloff: f64,
+        #[serde(default, deserialize_with = "wire::unit")]
+        midlevel: f64,
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
     SubdivideSelected {
         target: EditTarget,
         #[serde(deserialize_with = "wire::count")]
@@ -1955,5 +1970,41 @@ modifiers! {
         flip_v: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pivot: Option<DVec2>,
+    }
+}
+
+impl ModifierDef {
+    /// Old documents can still be decoded for snapshot export. No patch can add these.
+    pub fn legacy_surface(&self) -> bool {
+        matches!(self, Self::UvProject { .. } | Self::UvTransform { .. })
+            || matches!(self, Self::TransferSurface {uv_channels,..} if !uv_channels.is_empty())
+    }
+}
+
+impl SceneDocument {
+    pub fn require_modeling_scope(&self) -> Result<(), PolykeelError> {
+        if self.parts.values().any(|p| {
+            p.modifiers
+                .iter()
+                .chain(
+                    p.variants
+                        .values()
+                        .flat_map(|v| v.modifiers.iter().flatten()),
+                )
+                .any(ModifierDef::legacy_surface)
+        }) || self.materials.values().any(|m| {
+            m.metallic.is_some()
+                || m.roughness.is_some()
+                || m.emissive.is_some()
+                || m.textures.keys().any(|slot| *slot != TextureSlot::Albedo)
+        }) {
+            return Err(crate::invalid(
+                "Legacy UV recipe or PBR factors. Use compile with params.legacy_snapshot=true to archive a GLB. Use external UV attachments and slot colors for new work.",
+            ));
+        }
+        for child in self.references.values().filter_map(|r| r.local.as_deref()) {
+            child.require_modeling_scope()?;
+        }
+        Ok(())
     }
 }

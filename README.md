@@ -1,6 +1,6 @@
 # PolyKeel
 
-**v0.1.0-beta.1** · Headless Rust modeler · JSON CLI & Python · MIT
+**Development · SDK revision 2 · Keel v1** · Headless Rust modeler · JSON CLI & Python · MIT
 
 [Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [All features](docs/usage.md) · [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
 
@@ -10,7 +10,7 @@ Describe a model in JSON, change one part, check the geometry and export a GLB o
 | :---: | :---: | :---: |
 | ![Vented desk lamp with a brass arm and teal shade](docs/lamp-material_preview.png) | ![Triangle edges on the curved arm, vent holes and shade](docs/lamp-wireframe.png) | ![The base, arm and shade identified by color](docs/lamp-part_id.png) |
 
-These are three captures from the [desk lamp scene](examples/desk-lamp/scene.json). A solid disk with a ring of cutters makes the base. A swept section makes the arm. A revolved profile makes the shade.
+These beta captures show the original material settings from the [desk lamp scene](examples/desk-lamp/scene.json). A solid disk with a ring of cutters makes the base. A swept section makes the arm. A revolved profile makes the shade.
 
 ## Get the Windows CLI from a terminal
 
@@ -72,7 +72,8 @@ Use a [source build](#build-the-lamp) for the following Python recipes. Check `f
 | [Path fence](examples/path-fence/README.md) | Sample an uneven path by distance and place shared posts. |
 | [Mesh edits](examples/mesh-edits/README.md) | Bend a strip, project a ribbon, grow a selection, bridge rings or cap a cut. |
 | [Local mesh edits](docs/local-edit.md) | Pick by island, region and properties. Add or delete elements and subdivide a single edge or face. |
-| [Tiled wall](examples/tiled-wall/README.md) | Map a 1 m repeat across 3 m and 6 m panels directly on LOD0. |
+| [Wall slots](examples/tiled-wall/README.md) | Keep hard edges and coping slots across two panels. |
+| [PNG relief](examples/relief/README.md) | Stamp an existing mesh and inspect the changed area. |
 | [World details](examples/world-details/README.md) | Shape a bracket, column and fin, scatter studs, cut a ring, clean trim and transfer corner attributes. |
 | [Final GLB check](examples/file-check/README.md) | Inspect stored geometry and test a placement budget on four bollards. |
 

@@ -56,7 +56,7 @@ class CleanupTests(FileCase):
                 p.material_override(Sel.faces.role("face.1").expect(1), "stripe")
             else:
                 getattr(p, flag)(Sel.edges.length(min=1.3).expect(1))
-            p.uv_project().cleanup()
+            p.cleanup()
             glb = self.export(scene)
             self.assertEqual(self.pk.build()["edits"][0]["dissolved_edges"], 0)
             if flag == "material":

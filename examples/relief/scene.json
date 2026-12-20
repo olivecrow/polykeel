@@ -1,0 +1,1 @@
+{"schema_version":1,"scene_id":"Plate","units":"m","nodes":{"surface":{"op":"grid","size":[2,2],"subdivisions_x":32,"subdivisions_y":32}},"parts":{"plate":{"geometry":"surface"}}}

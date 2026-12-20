@@ -29,6 +29,8 @@ pub const METHODS: [&str; 13] = [
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Load {
+    #[serde(default)]
+    legacy_snapshot: bool,
     asset: Option<polykeel_engine::asset::Input>,
     preview: Option<polykeel_engine::asset::Preview>,
     out_dir: Option<PathBuf>,
@@ -134,15 +136,15 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
                 "box":"part size","move_to":"part translation","finish":"part width [segments=2]",
                 "bevel":"part width [segments=1]","round":"part width [segments=4]",
                 "sub":"part preview [final=preview]","soft_move":"target translation radius",
-                "weld":"part distance [scope=boundary]","texture":"material slot binding",
-                "uv_project":"part options | part channel method [tile_size=1]",
-                "uv_transform":"part channel options","toggle":"part modifier enabled",
+                "weld":"part distance [scope=boundary]","texture":"material albedo binding",
+                "toggle":"part modifier enabled",
                 "freeze":"part through checkpoint_id [profile=final]"
             });
             result
         }
         "load" => {
             let Load {
+                legacy_snapshot,
                 asset,
                 preview,
                 out_dir,
@@ -153,6 +155,9 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
                 replace,
                 base_revision,
             } = serde_json::from_value(p)?;
+            if legacy_snapshot && path.is_none() {
+                return Err(Error::params("legacy_snapshot requires path"));
+            }
             if (preview.is_some() || out_dir.is_some())
                 && (asset.is_none() || preview.is_none() || out_dir.is_none())
             {
@@ -192,7 +197,11 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             }
             let loaded = match (path, inline) {
                 (Some(path), None) if base_dir.is_none() => {
-                    session.load_path(&path, replace, base_revision)?
+                    if legacy_snapshot {
+                        session.load_legacy_path(&path, replace, base_revision)?
+                    } else {
+                        session.load_path(&path, replace, base_revision)?
+                    }
                 }
                 (None, Some(doc)) => {
                     let doc =
@@ -270,7 +279,7 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             {
                 let c: CompactCaptureRequest = serde_json::from_value(request)?;
                 if let Some(id) = &c.s
-                    && id != &session.document()?.scene_id
+                    && session.status().scene_id.as_ref() != Some(id)
                 {
                     return Err(Error::params("capture scene_id mismatch"));
                 }

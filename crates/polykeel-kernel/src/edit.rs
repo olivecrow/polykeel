@@ -36,29 +36,7 @@ pub fn indexed_geometry(m: &EditableMesh<'_>) -> Result<(TriMesh, Vec<Edge>)> {
     };
     out.positions
         .extend(m.vertex_ids().map(|i| m.point(i).unwrap()));
-    for f in m.face_ids() {
-        let ids = m.face_vertices(f).unwrap();
-        if let &[a, b, c] = ids {
-            out.indices.push([a, b, c].map(compact));
-        } else {
-            let mut face = m.face(f)?;
-            let positions = polygon_points(m, &face)?;
-            face.vertices = (0..ids.len() as u32).collect();
-            let local = PolyMesh {
-                vertices: positions,
-                faces: vec![face],
-                ..Default::default()
-            };
-            let triangles = surface_trimesh(&local)?;
-            out.indices.extend(
-                triangles
-                    .indices
-                    .into_iter()
-                    .map(|t| t.map(|i| compact(ids[i as usize]))),
-            );
-        }
-    }
-    out.validate()?;
+    triangulate_faces(m, m.face_ids(), compact, &mut out)?;
     let edges = m
         .loose_edges()
         .iter()
@@ -503,4 +481,51 @@ pub fn mesh_edit(mesh: &PolyMesh, edits: &[MeshEdit]) -> Result<PolyMesh> {
     let out = work.to_polygons()?;
     out.to_trimesh()?;
     Ok(out)
+}
+
+/// Compact just the selected polygon loops for isolated inspection.
+pub fn indexed_faces(m: &EditableMesh<'_>, faces: &BTreeSet<u32>) -> Result<TriMesh> {
+    let mut out = TriMesh::default();
+    let mut map = std::collections::HashMap::new();
+    for &f in faces {
+        for &v in m.face_vertices(f).ok_or(Invalid("missing indexed face"))? {
+            map.entry(v).or_insert_with(|| {
+                out.positions.push(m.point(v).unwrap());
+                out.positions.len() as u32 - 1
+            });
+        }
+    }
+    triangulate_faces(m, faces.iter().copied(), |v| map[&v], &mut out)?;
+    Ok(out)
+}
+
+fn triangulate_faces(
+    m: &EditableMesh<'_>,
+    faces: impl Iterator<Item = u32>,
+    compact: impl Fn(u32) -> u32 + Copy,
+    out: &mut TriMesh,
+) -> Result<()> {
+    for f in faces {
+        let ids = m.face_vertices(f).ok_or(Invalid("missing indexed face"))?;
+        if let &[a, b, c] = ids {
+            out.indices.push([a, b, c].map(compact));
+        } else {
+            let mut face = m.face(f)?;
+            let positions = polygon_points(m, &face)?;
+            face.vertices = (0..ids.len() as u32).collect();
+            let local = PolyMesh {
+                vertices: positions,
+                faces: vec![face],
+                ..Default::default()
+            };
+            let triangles = surface_trimesh(&local)?;
+            out.indices.extend(
+                triangles
+                    .indices
+                    .into_iter()
+                    .map(|t| t.map(|i| compact(ids[i as usize]))),
+            );
+        }
+    }
+    out.validate()
 }

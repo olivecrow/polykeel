@@ -919,6 +919,7 @@ impl MeshEdit {
             | DeleteVertex { target, .. }
             | DeleteEdge { target, .. }
             | SubdivideSelected { target, .. }
+            | HeightStamp { target, .. }
             | SplitEdge { target, .. }
             | DissolveEdge { target, .. }
             | DeleteFace { target, .. }
@@ -1072,6 +1073,30 @@ impl ModifierDef {
             MeshEdit { edits, .. } => {
                 for edit in edits {
                     match edit {
+                        crate::MeshEdit::HeightStamp {
+                            direction,
+                            up,
+                            size,
+                            height,
+                            png_hex,
+                            ..
+                        } if !size.is_finite()
+                            || size.min_element() <= 0.
+                            || *height == 0.
+                            || !height.is_finite()
+                            || direction
+                                .try_normalize()
+                                .and_then(|d| up.cross(d).try_normalize())
+                                .is_none()
+                            || png_hex.is_empty()
+                            || png_hex.len() > 16 * 1024 * 1024
+                            || !png_hex.len().is_multiple_of(2)
+                            || !png_hex.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                        {
+                            return Err(invalid(
+                                "height_stamp needs a PNG (up to 8 MiB), independent direction/up, positive size and nonzero height",
+                            ));
+                        }
                         crate::MeshEdit::SubdivideSelected { levels, .. }
                             if !(1..=10).contains(levels) =>
                         {

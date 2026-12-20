@@ -1,0 +1,62 @@
+{
+  "interface_version": 1,
+  "request_id": "relief",
+  "inputs": {
+    "scene": "scene.json"
+  },
+  "params": {
+    "ops": [
+      {
+        "op": "insert_modifier",
+        "part": "plate",
+        "modifier": {
+          "kind": "mesh_edit",
+          "id": "relief",
+          "enabled": true,
+          "edits": [
+            {
+              "op": "height_stamp",
+              "target": {
+                "domain": "vertex",
+                "where": {
+                  "geometric": {
+                    "kind": "near_point",
+                    "point": [
+                      0,
+                      0,
+                      0
+                    ],
+                    "radius": 1.0
+                  }
+                }
+              },
+              "center": [
+                0,
+                0,
+                0
+              ],
+              "direction": [
+                0,
+                0,
+                1
+              ],
+              "up": [
+                0,
+                1,
+                0
+              ],
+              "size": [
+                1.5,
+                1.5
+              ],
+              "height": 0.15,
+              "falloff": 0.3,
+              "png_hex": "89504e470d0a1a0a0000000d494844520000000300000003100000000023d336200000001849444154789c6360606860f8ff9f8181e10043030314000034b603bf904945700000000049454e44ae426082"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "output_dir": "stamped"
+}

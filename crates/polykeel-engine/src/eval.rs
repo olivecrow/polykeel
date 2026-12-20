@@ -4,6 +4,7 @@ use polykeel_mesh::{AnchorPose as Pose, ExternalUvStream};
 
 #[derive(Clone, Default)]
 pub(crate) struct Inputs {
+    pub legacy_snapshot: bool,
     pub base: PathBuf,
     pub files: BTreeMap<PathBuf, Arc<[u8]>>,
     // Keep pending writes separate from caller-registered, read-only inputs.
@@ -381,14 +382,32 @@ impl Build<'_> {
             }
             _ => {}
         }
-        let hash = digest(&(op, deps))?;
+        let hash = digest(&(op, deps, self.inputs.legacy_snapshot))?;
         if self.cache.nodes.get(id).is_some_and(|n| n.hash == hash) {
             self.summary.cached_nodes.push(id.clone());
         } else {
-            let output = Arc::new(nodes::generate(id, op, self.cache, self.doc, self.base)?);
-            self.cache
-                .nodes
-                .insert(id.clone(), CachedNode { hash, output });
+            // Keep the existing slot data through single-input geometry operations.
+            let mut imported_materials = match nodes::dependencies(op).as_slice() {
+                [parent] => self.cache.nodes[*parent].imported_materials.clone(),
+                _ => BTreeMap::new(),
+            };
+            let output = Arc::new(nodes::generate(
+                id,
+                op,
+                self.cache,
+                self.doc,
+                self.base,
+                self.inputs.legacy_snapshot,
+                &mut imported_materials,
+            )?);
+            self.cache.nodes.insert(
+                id.clone(),
+                CachedNode {
+                    hash,
+                    output,
+                    imported_materials,
+                },
+            );
             self.summary.recomputed_nodes.push(id.clone());
             if !matches!(op, NodeOp::Checkpoint { .. }) {
                 self.summary.recomputed_geometry += 1;
@@ -418,6 +437,14 @@ impl Build<'_> {
             None => with_context(err.cause, format_args!("part '{id}'")),
         })
     }
+    fn resolve_slot(&self, node: &NodeId, used: &MaterialSlotId) -> Result<MaterialDef> {
+        if !self.doc.materials.contains_key(used)
+            && let Some(existing) = self.cache.nodes[node].imported_materials.get(used)
+        {
+            return Ok(existing.clone());
+        }
+        material(self.doc, used, self.base)
+    }
     fn eval_part(&mut self, id: &PartId, p: PartDef) -> std::result::Result<(), PartError> {
         self.node(&p.geometry)?;
         let profile = self.inputs.profile.unwrap_or(CheckpointProfile::Final);
@@ -426,7 +453,7 @@ impl Build<'_> {
             .clone()
             .unwrap_or(MaterialSlotId::new("default")?);
         let variant = p.variant.unwrap_or(Variant::Default);
-        let mut mat = material(self.doc, &slot, self.base)?;
+        let mut mat = self.resolve_slot(&p.geometry, &slot)?;
         let mut hash = digest(&(
             id,
             &p.geometry,
@@ -618,6 +645,7 @@ impl Build<'_> {
                     attach(Arc::make_mut(&mut g), id, variant, &uv).map_err(PartError::at(op))?;
                 }
                 let stack = modifiers::Stack {
+                    legacy_snapshot: self.inputs.legacy_snapshot,
                     id,
                     part: &p,
                     transform,
@@ -767,7 +795,7 @@ impl Build<'_> {
         for used in part.mesh.face_materials.iter().collect::<BTreeSet<_>>() {
             if used != &slot {
                 part.materials
-                    .insert(used.clone(), material(self.doc, used, self.base)?);
+                    .insert(used.clone(), self.resolve_slot(&p.geometry, used)?);
             }
         }
         self.cache.parts.insert(id.clone(), (hash, part));
@@ -974,6 +1002,9 @@ impl Build<'_> {
         sources: &mut BTreeMap<PathBuf, (ContentHash, Arc<[u8]>)>,
     ) -> Result<WorldAssembly> {
         let doc = self.doc;
+        if !self.inputs.legacy_snapshot {
+            doc.require_modeling_scope()?;
+        }
         self.resolve_edit_poses()?;
         let mut world = self.assemble()?;
         for (id, pose) in &self.poses {

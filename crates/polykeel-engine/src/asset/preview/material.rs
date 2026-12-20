@@ -29,7 +29,6 @@ struct Packed {
 enum Scalar {
     Map(PathBuf),
     Packed(Packed),
-    Factor(f32),
 }
 
 impl Scalar {
@@ -37,8 +36,6 @@ impl Scalar {
         *texture = None;
         *channel = 0;
         match self {
-            Self::Factor(x) if (0.0..=1.0).contains(x) => return Ok(*x),
-            Self::Factor(_) => return Err(invalid("material factor outside 0..1")),
             Self::Map(path) => *texture = Some(base.join(path)),
             Self::Packed(m) => {
                 *texture = Some(base.join(&m.path));
@@ -86,9 +83,6 @@ impl Material {
             m.metallic = x.apply(base, &mut m.metallic_texture, &mut m.scalar_channels[1])?;
         }
         if let Some(x) = &self.ao {
-            if matches!(x, Scalar::Factor(_)) {
-                return Err(invalid("ao requires an image"));
-            }
             x.apply(base, &mut m.ao_texture, &mut m.scalar_channels[2])?;
         }
         if self.smoothness.is_some() && self.roughness.is_some() {
@@ -97,9 +91,6 @@ impl Material {
         if let Some(x) = self.roughness.as_ref().or(self.smoothness.as_ref()) {
             m.roughness = x.apply(base, &mut m.roughness_texture, &mut m.scalar_channels[0])?;
             m.smoothness_map = self.smoothness.is_some();
-            if m.smoothness_map && m.roughness_texture.is_none() {
-                m.roughness = 1. - m.roughness;
-            }
         }
         Ok(())
     }

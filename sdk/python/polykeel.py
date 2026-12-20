@@ -24,7 +24,7 @@ from uuid import uuid4
 
 
 __version__ = "0.1.0"
-SDK_REVISION = 1
+SDK_REVISION = 2
 
 
 class CompatibilityError(RuntimeError):
@@ -329,6 +329,10 @@ class PolykeelSession:
 
     def load_path(self, path, replace=True, base_revision=None):
         return self._load(replace, base_revision, path=path)
+
+    def load_legacy_path(self, path, replace=True, base_revision=None):
+        """Open a saved legacy scene for read-only inspection and static export."""
+        return self._load(replace, base_revision, path=path, legacy_snapshot=True)
 
     def load_inline(self, scene_dict, base_dir=None, replace=True, base_revision=None):
         if isinstance(scene_dict, SceneBuilder):
@@ -814,6 +818,17 @@ class _Modifiers:
         edit = _fields(op="extrude_face", target=_element("f", selector), distance=distance, tag=tag)
         return self.mesh_edit(edit, **options)
 
+    def height_stamp(self, target, image, *, center, direction, up, size, height,
+                     falloff=0.0, midlevel=0.0, **options):
+        """Stamp a grayscale PNG on existing selected vertices in local coordinates."""
+        with open(image, "rb") as stream:
+            data = stream.read(8 * 1024 * 1024 + 1)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 8 * 1024 * 1024:
+            raise ValueError("height_stamp needs a grayscale PNG up to 8 MiB")
+        return self.mesh_edit(dict(op="height_stamp", target=target, png_hex=data.hex(),
+                                   center=center, direction=direction, up=up, size=size,
+                                   height=height, falloff=falloff, midlevel=midlevel), **options)
+
     def soft_move(self, target, delta, radius, **options):
         target = _target(self.id, target)
         return self._modifier("soft_move", ["soft_move", target, delta, radius], options,
@@ -904,23 +919,16 @@ class _Modifiers:
                               normal_offset=_number(normal_offset, "normal_offset"),
                               keep_on_miss=keep_on_miss)
 
-    def transfer_surface(self, source, *, max_distance, normals=True, uv_channels=(),
-                         materials=False, **options):
-        """Copy named attributes from one nearby part in world metres, without moving vertices."""
+    def transfer_surface(self, source, *, max_distance, normals=True, materials=False, **options):
+        """Transfer normals or slot assignments within max_distance in world metres."""
         source = _identifier(_part_id(source), "source part")
         if source == self.id or _number(max_distance, "max_distance") <= 0:
             raise ValueError("use a different source part and positive max_distance")
         _flags(normals, materials)
-        if isinstance(uv_channels, str):
-            uv_channels = [uv_channels]
-        channels = [_identifier(name, "UV channel") for name in uv_channels]
-        if len(set(channels)) != len(channels) or not (normals or materials or channels):
-            raise ValueError("select normals, distinct UV channels or materials")
-        if isinstance(self, PartHandle) and set(channels).intersection(self._attached_uvs()):
-            raise ValueError("choose a channel without an external attachment")
+        if not (normals or materials):
+            raise ValueError("select normals or material slots")
         return self._stack_edit("transfer_surface", options, source_part=source,
-                              max_distance=max_distance, normals=normals,
-                              uv_channels=channels, materials=materials)
+                                max_distance=max_distance, normals=normals, materials=materials)
 
     def cleanup(self, *, repair=True, weld=True, dissolve=True, **options):
         """Opt in to conservative repair, exact boundary welding and flat triangle pairing.
@@ -1068,18 +1076,11 @@ class Edit(_Modifiers):
                               modifier_id=modifier_id, enabled=enabled))
 
     def texture(self, material, slot, binding):
+        if slot != "albedo":
+            raise ValueError("use inspect_asset to review existing PBR maps")
         texture = binding if isinstance(binding, dict) else dict(uri=binding)
         return self._add(["texture", material, slot, binding],
                          dict(op="set_texture", material=material, slot=slot, texture=texture))
-
-    def uv_project(self, channel="uv0", method="box", tile_size=1, output="authored", **options):
-        params = _fields(channel=channel, method=method, tile_size=tile_size, output=output, **options)
-        return self._add(["uv_project", self.id, params],
-                         dict(op="uv_project", part=self.id, **params))
-
-    def uv_transform(self, channel="uv0", **options):
-        return self._add(["uv_transform", self.id, channel, options],
-                         dict(op="uv_transform", part=self.id, channel=channel, **options))
 
     def freeze(self, through, checkpoint_id, profile="final"):
         """Queue a checkpoint through the given modifier ID inclusive. Keep the recipe."""
@@ -1121,7 +1122,7 @@ class Edit(_Modifiers):
 
     def capture(self, target=None, direction="iso_fr", check=None, out_dir=None,
                 expand=False, dry_run=False, **options):
-        see = _capture(self.id if target is None else target, direction, **options)
+        see = _capture(self.id if target is None else _target(self.id, target), direction, **options)
         if not self._ops:
             return self.pk.inspect(see, out_dir=out_dir)
         return self._send(check=check, see=see, artifact_dir=out_dir, expand=expand, dry_run=dry_run)
@@ -2162,13 +2163,6 @@ class PartHandle(_Modifiers):
         return self._modifier("qem_decimate", None, options, target_ratio=target_ratio,
                               max_error=max_error)
 
-    def uv_project(self, channel="uv0", method="box", tile_size=1, output="authored", **options):
-        return self._modifier("uv_project", None, options, channel=channel, method=method,
-                              tile_size=tile_size, output=output)
-
-    def uv_transform(self, channel="uv0", **options):
-        return self._modifier("uv_transform", None, options, channel=channel)
-
     def _geometry(self, op, **params):
         node_id = self.scene._available(f"{self.id}.{op}")
         self._part["geometry"] = self.scene.node(node_id, op, **params)
@@ -2211,85 +2205,6 @@ def _placement(translation, rotation_xyzw, scale):
                    scale=None if scale is None else _vec3(scale)) or None
 
 
-@dataclass(frozen=True)
-class TileMapping:
-    """Repeat an authored tile on LOD0. Reuse this frame across modules.
-
-    Box mapping uses the dominant face axis. Supply a plane normal for planar
-    mapping instead. Positive rotation acts on UV after division by tile size.
-    """
-    tile_size: float | tuple[float, float] = 1
-    origin: tuple[float, float, float] = (0, 0, 0)
-    space: str = "world"
-    axis: str | tuple[float, float, float] | None = None
-    rotate_deg: float = 0
-    channel: str = "uv0"
-    offset: tuple[float, float] = (0, 0)
-
-    def __post_init__(self):
-        size = self.tile_size
-        if type(size) in (int, float):
-            size = (size, size)
-        size = _finite_components(size, 2, "tile_size")
-        if min(size) < 1e-5 or self.space not in ("local", "world"):
-            raise ValueError("use local or world space and a tile size of at least 1e-5 m")
-        _identifier(self.channel, "UV channel")
-        _number(self.rotate_deg, "rotate_deg")
-        object.__setattr__(self, "tile_size", size)
-        object.__setattr__(self, "origin", _finite_components(self.origin, 3, "origin"))
-        object.__setattr__(self, "offset", _finite_components(self.offset, 2, "offset"))
-        if self.axis is not None:
-            object.__setattr__(self, "axis", _direction(self.axis))
-
-    def apply(self, part, material=None, *, bevel=0, edges=None, segments=1,
-              hard_angle=30, overrides=()):
-        """Append a finish and authored projection. Return the same PartHandle.
-
-        Each override is a (face selector, slot ID) pair and runs after the stack.
-        A nonzero bevel changes topology. Choose a free channel on imported parts.
-        """
-        if not isinstance(part, PartHandle):
-            raise TypeError("expected a PartHandle")
-        if _number(bevel, "bevel") < 0 or (edges is not None and not bevel):
-            raise ValueError("use a positive bevel width with an edge selection")
-        if type(segments) is not int or not 1 <= segments <= 4096:
-            raise ValueError("segments must be an integer in [1, 4096]")
-        if edges is not None and (not isinstance(edges, dict) or edges.get("domain") != "edge"):
-            raise ValueError("bevel needs an edge selector")
-        if hard_angle is not None and not 0 <= _number(hard_angle, "hard_angle") <= 180:
-            raise ValueError("expected hard_angle in [0, 180] or None")
-        if material is not None:
-            _identifier(material, "material")
-        overrides = tuple(overrides)
-        for faces, slot in overrides:
-            if not isinstance(faces, dict) or faces.get("domain") != "face":
-                raise ValueError("expected a face selector for each override")
-            _identifier(slot, "material")
-        part._require_inherited("modifiers")
-        if material is not None:
-            part._require_inherited("material")
-        if overrides:
-            part._require_inherited("material_overrides")
-        if self.channel in part._attached_uvs():
-            raise ValueError("choose a channel without an external attachment")
-        if material is not None:
-            part.material(material)
-        if bevel:
-            part.bevel(bevel, segments, selector=edges)
-        if hard_angle is not None:
-            part.hard_edges(Sel.edges.sharp(hard_angle))
-        part.weighted_normals()
-        method = "planar" if self.axis is not None else "box"
-        part.uv_project(self.channel, method, self.tile_size, space=self.space,
-                        axis=self.axis, origin=self.origin, rotate_deg=self.rotate_deg,
-                        check_instance_phase=True if self.space == "world" else None)
-        if any(self.offset):
-            part.uv_transform(self.channel, offset=self.offset)
-        for faces, slot in overrides:
-            part.material_override(faces, slot)
-        return part
-
-
 Part = PartHandle
 
 
@@ -2312,8 +2227,10 @@ class SceneBuilder:
         entries[id] = _fields(**data)
         return self
 
-    def material(self, name, base_color=(1, 1, 1, 1), metallic=0.0, roughness=0.5, emissive=None,
-                 albedo=None, preview_projection=None, preview_tile_size=None, **options):
+    def material(self, name, base_color=(1, 1, 1, 1), *,
+                 albedo=None, preview_projection=None, preview_tile_size=None):
+        """Name a slot and provide an inspection tint or existing albedo image."""
+        options = {}
         if base_color is not None and len(base_color) == 3:
             base_color = [*base_color, 1]
         if albedo is not None:
@@ -2321,8 +2238,7 @@ class SceneBuilder:
                 key = "resource" if albedo in self._doc.get("resources", {}) else "uri"
                 albedo = {key: os.fspath(albedo)}
             options["textures"] = {**options.get("textures", {}), "albedo": albedo}
-        return self._put("materials", name, dict(base_color=base_color, metallic=metallic,
-                         roughness=roughness, emissive=emissive, preview_projection=preview_projection,
+        return self._put("materials", name, dict(base_color=base_color, preview_projection=preview_projection,
                          preview_tile_size=preview_tile_size, **options))
 
     def resource(self, id, uri, kind="texture", **options):

@@ -316,6 +316,8 @@ pub fn generate(
     cache: &Cache,
     doc: &SceneDocument,
     base: &Path,
+    legacy_snapshot: bool,
+    imported_materials: &mut BTreeMap<MaterialSlotId, MaterialDef>,
 ) -> Result<Output> {
     use NodeOp::*;
     let tags = BTreeMap::new();
@@ -1007,11 +1009,12 @@ pub fn generate(
                 volume.rotation_xyzw.unwrap_or(DQuat::IDENTITY),
                 volume.center,
             );
-            surface(k::project_decal(
+            surface(k::project_decal_compat(
                 &targets.iter().collect::<Vec<_>>(),
                 mat,
                 volume.size,
                 *normal_offset,
+                legacy_snapshot,
             )?)?
         }
         ProxyCollider { input, kind, .. } => surface(k::make_proxy_collider(
@@ -1078,15 +1081,16 @@ pub fn generate(
                         }
                     }),
             };
-            let mut t = if path
+            let imported = if path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("obj"))
             {
                 io::import_obj(&path)?.normalized(&opts)?
             } else {
                 io::import_gltf(&path, Some(&opts))?
-            }
-            .mesh;
+            };
+            *imported_materials = imported.materials;
+            let mut t = imported.mesh;
             if budget
                 .max_vertices
                 .is_some_and(|n| t.positions.len() as u64 > n)

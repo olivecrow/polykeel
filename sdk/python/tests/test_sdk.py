@@ -104,7 +104,7 @@ class SessionTests(unittest.TestCase):
 
     def test_model_review_export(self):
         s = SceneBuilder("Assembly")
-        s.material("brass", [0.88, 0.52, 0.12], metallic=.7, roughness=.35)
+        s.material("brass", [0.88, 0.52, 0.12])
         s.box("base", [2, .15, 1], center=[0, 0, 0]).material("brass").finish(.02, 2).smooth(45)
         cutter = s.box("tool", [.6, .4, .8], min=[.2, .25, -.2], node_only=True)
         s.box("body", [1, 1, .4]).csg_subtract(cutter).at([-.5, .075, -.2]).tags("frame")
@@ -237,7 +237,7 @@ class SessionTests(unittest.TestCase):
         s.box("spokes", .2, min=[1, 0, 0]).radial_array(4)
         s.box("pair", 1).mirror(point=[-1, 0, 0])
         s.box("stack", 1).subdivide(1).fair(2, .2).displace(.01).smooth(45)
-        s.box("map", 1).uv_project().uv_transform(offset=[.25, .25])
+        s.box("map", 1)
         s.box("edit", 1).soft_move("v:0", [.01, 0, 0], .2).weld(.001, "part")
         s.box("edge", 1).bevel(.01).crease(.5)
         s.box("rounded", 1).round(.01)
@@ -279,8 +279,7 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(pair["cage"]["topology_hash"], pair["low_poly"]["topology_hash"])
             texture = self.png(pk.capture("item"), 384, 384)
             edit = pk.edit(pk.scene_id, pk.revision, "uv").part("item")
-            uv = (edit.texture("mat", "albedo", texture.relative_to(self.dir))
-                  .uv_project("uv0", "box").uv_transform("uv0", offset=[.1, .2]).commit())
+            uv = (edit.texture("mat", "albedo", texture.relative_to(self.dir)).commit())
             self.assertEqual(uv["recomputed_geometry"], 0)
             sub = pk.edit(pk.scene_id, pk.revision, "sub").part("item").sub(1)
             modifier = sub.commit(expand=True)["ops"][0]["modifier"]["id"]

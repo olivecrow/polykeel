@@ -210,7 +210,7 @@ fn rings() -> Generated {
 }
 
 #[test]
-fn octagons_bridge_to_eight_oriented_quads_with_one_uv_wrap() {
+fn octagons_bridge_to_eight_oriented_quads_with_boundary_attributes() {
     let g = rings();
     let side = MaterialSlotId::new("side").unwrap();
     let first = (0..8).collect::<Vec<_>>();
@@ -221,7 +221,7 @@ fn octagons_bridge_to_eight_oriented_quads_with_one_uv_wrap() {
     assert_eq!(joined.vertices, g.vertices);
     assert_eq!(joined.faces.len(), 10);
     assert_eq!(&joined.faces[..2], &g.faces);
-    assert!(joined.uv_seams.contains(&(0, 8)));
+    assert_eq!(joined.uv_seams, g.uv_seams);
     for (i, f) in joined.faces[2..].iter().enumerate() {
         let j = i as u32;
         assert_eq!(f.vertices, [j, (j + 1) % 8, (j + 1) % 8 + 8, j + 8]);
@@ -229,8 +229,11 @@ fn octagons_bridge_to_eight_oriented_quads_with_one_uv_wrap() {
         let origin = joined.provenance.get(f.provenance).unwrap();
         assert_eq!(origin.tags, ["join"]);
         assert_eq!(origin.role, "bridge");
-        assert_eq!(f.corners[0].uvs["uv0"], DVec2::new(i as f64 / 8., 0.));
-        assert_eq!(f.corners[2].uvs["uv0"], DVec2::new((i + 1) as f64 / 8., 1.));
+        for (&v, c) in f.vertices.iter().zip(&f.corners) {
+            let original = &g.faces[usize::from(v >= 8)];
+            let index = original.vertices.iter().position(|&id| id == v).unwrap();
+            assert_eq!(c.uvs, original.corners[index].uvs);
+        }
     }
     let tri = surface_trimesh(&joined).unwrap();
     assert_eq!(tri.indices.len(), 28);
@@ -408,10 +411,17 @@ fn split_corners_interpolate_locally_and_cap_owns_new_faces() {
             assert_eq!(f.material_slot, material);
             assert_eq!(r.tags, ["mark", "cut_tag:mark"]);
             assert_eq!(f.corners.len(), 4);
-            for (i, c) in f.corners.iter().enumerate() {
-                let d = f.corners[(i + 1) % 4].uvs["uv0"] - c.uvs["uv0"];
-                assert!((d.length() - 1.).abs() < EPS);
-                assert_eq!(c.uvs["uv0"], c.uvs["uv1"]);
+            for (&v, c) in f.vertices.iter().zip(&f.corners) {
+                assert!(
+                    cut.faces
+                        .iter()
+                        .filter(|side| side.material_slot != material)
+                        .any(|side| side
+                            .vertices
+                            .iter()
+                            .zip(&side.corners)
+                            .any(|(&a, b)| a == v && b.uvs == c.uvs))
+                );
             }
         } else {
             let i = g

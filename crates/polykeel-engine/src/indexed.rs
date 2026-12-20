@@ -209,7 +209,9 @@ impl Session {
             revision: self.revision,
             ..Default::default()
         };
-        scratch.patch(req.clone(), None)
+        let mut req = req.clone();
+        req.inspect = None;
+        scratch.patch(req, None)
     }
     pub(crate) fn patch_indexed(
         &mut self,
@@ -221,9 +223,9 @@ impl Session {
             .indexed
             .as_mut()
             .ok_or_else(|| invalid("no indexed mesh"))?;
-        if req.scene_id != p.id.as_str() || req.validate.is_some() || req.inspect.is_some() {
+        if req.scene_id != p.id.as_str() || req.validate.is_some() {
             return Err(invalid(
-                "indexed edits require the loaded part and no scene checks or capture",
+                "indexed edits require the loaded part and no scene checks",
             ));
         }
         // A single non-tag command already has a kernel transaction or a
@@ -257,8 +259,75 @@ impl Session {
                         "indexed meshes accept append-only mesh_edit operations",
                     ));
                 };
+                let id = modifier.id();
+                if *part != p.id || p.modifiers.contains(id) || !ids.insert(id.clone()) {
+                    return Err(invalid("unknown indexed part or duplicate modifier"));
+                }
+                if let ModifierDef::SoftMove {
+                    target,
+                    enabled,
+                    selector: None,
+                    mask: None,
+                    binding: None,
+                    preserve: None,
+                    translation,
+                    rotation_xyzw,
+                    scale,
+                    pivot,
+                    radius,
+                    falloff,
+                    curve,
+                    distance_metric,
+                    strength,
+                    ..
+                } = modifier.as_ref()
+                {
+                    if *enabled {
+                        if count != 0 && matches!(target.as_ref(), EditTarget::Element(_)) {
+                            return Err(error(
+                                DiagnosticCode::RevisionConflict,
+                                "element reference follows another edit",
+                            ));
+                        }
+                        let mesh = staged.get_or_insert_with(|| p.mesh.clone());
+                        let (domain, ids) = ctx.resolve(mesh, table, target)?;
+                        let seeds = selector::indexed_vertices(mesh, domain, &ids)?;
+                        if seeds.is_empty() {
+                            return Err(invalid("no soft_move seeds"));
+                        }
+                        let center = pivot.unwrap_or_else(|| {
+                            seeds.iter().map(|&i| mesh.point(i).unwrap()).sum::<DVec3>()
+                                / seeds.len() as f64
+                        });
+                        k::soft_move_indexed(
+                            mesh,
+                            &seeds,
+                            translation.unwrap_or_default(),
+                            rotation_xyzw.unwrap_or(DQuat::IDENTITY),
+                            scale.unwrap_or(DVec3::ONE),
+                            center,
+                            &k::SpatialFalloffMask {
+                                shape: k::MaskShape::Sphere {
+                                    center,
+                                    radius: *radius,
+                                },
+                                falloff: *falloff,
+                                curve: modifiers::fall_curve(*curve),
+                                distance: if *distance_metric == DistanceMetric::Euclidean {
+                                    k::DistanceMode::Euclidean
+                                } else {
+                                    k::DistanceMode::Connected
+                                },
+                                invert: false,
+                                strength: strength.unwrap_or(1.),
+                                preserve: Default::default(),
+                            },
+                        )?;
+                        count += 1;
+                    }
+                    continue;
+                }
                 let ModifierDef::MeshEdit {
-                    id,
                     enabled,
                     edits,
                     selector: None,
@@ -270,12 +339,9 @@ impl Session {
                 } = modifier.as_ref()
                 else {
                     return Err(invalid(
-                        "indexed meshes require mesh_edit with per-edit targets",
+                        "indexed meshes require mesh_edit or soft_move with per-edit targets",
                     ));
                 };
-                if *part != p.id || p.modifiers.contains(id) || !ids.insert(id.clone()) {
-                    return Err(invalid("unknown indexed part or duplicate modifier"));
-                }
                 if *enabled {
                     let single = req.ops.len() == 1
                         && matches!(&edits[..], [edit] if !matches!(edit, MeshEdit::Tag { .. }));
