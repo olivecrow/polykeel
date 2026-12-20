@@ -1,5 +1,6 @@
 //! In-process scene transactions, incremental evaluation and windowless output.
 #![forbid(unsafe_code)]
+pub mod asset;
 pub mod audit;
 mod cache;
 mod check;

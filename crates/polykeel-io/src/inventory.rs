@@ -205,9 +205,7 @@ impl<'a> Reader<'a> {
             if !point.is_finite() {
                 result.issue("INVALID_POSITION", 1);
             }
-            let bits = point
-                .to_array()
-                .map(|x| if x == 0. { 0 } else { x.to_bits() });
+            let bits = crate::point_key(point);
             let index = *ids.entry(bits).or_insert_with(|| {
                 let id = result.topology.positions.len() as u32;
                 result.topology.positions.push(point);

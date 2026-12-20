@@ -67,25 +67,17 @@ pub fn describe(doc: &mut Value) {
         "uv_handoff",
         "bake_handoff",
         "stdio",
-        "indexed_mesh",
-        "subdivide_selected",
-        "curve_deform",
-        "project_vertices",
-        "grow_faces",
-        "bridge_loops",
-        "bisect",
-        "check_instance_phase",
-        "transfer_surface",
-        "cleanup",
-        "loop_cut",
-        "bend",
-        "taper",
-        "twist",
         "check_glb"
     ]);
+    doc["features"].as_array_mut().unwrap().extend(
+        polykeel_engine::MODELING_FEATURES
+            .iter()
+            .map(|name| json!(name)),
+    );
     doc["session"] = json!({"protocol_versions":[1],"only":["load","query","status","cancel","close","sample_path","scatter_surface"]});
     doc["modeling"] = json!({"index":"docs/operations.md","python":"sdk/python/polykeel.py"});
-    doc["formats"] = json!(["scene_v1", "patch_v1", "glb", "obj", "png"]);
+    doc["formats"] = json!(["scene_v1", "patch_v1", "glb", "obj", "indexed", "png"]);
+    doc["asset"] = json!({"input":"inputs.asset","check":"params.review","inspect":"params.preview","guide":"docs/asset-review.md"});
 }
 /// Make a missing input actionable, e.g. params.budgets needs inputs.glb.
 fn requires_input(role: &str, params: &Value, with_output: bool) -> Value {
@@ -97,9 +89,112 @@ fn requires_input(role: &str, params: &Value, with_output: bool) -> Value {
         .collect::<Vec<_>>();
     let mut triggers = vec![json!({"properties":{"params":{"anyOf":fields}}})];
     if with_output {
-        triggers.push(json!({"required":["output_dir"]}));
+        triggers.push(
+            json!({"required":["output_dir"],"properties":{"inputs":{"required":["scene"]}}}),
+        );
     }
     json!({"if":{"anyOf":triggers},"then":{"properties":{"inputs":{"required":[role]}}}})
+}
+
+fn source_input() -> Value {
+    let vertex =
+        |n: usize, item: Value| json!({"type":"array","minItems":n,"maxItems":n,"items":item});
+    let rows = |item: Value| json!({"type":"array","minItems":1,"items":item});
+    let xyz = vertex(3, json!({"type":"number"}));
+    let uv = rows(vertex(2, json!({"type":"number"})));
+    let triangles = rows(vertex(3, count()));
+    let surface = object(
+        json!({
+            "first":count(),"triangles":{"type":"integer","minimum":1},"part":text(),"group":text(),
+            "material":text(),"material_index":count(),"pivot":xyz
+        }),
+        &["first", "triangles"],
+    );
+    let mut indexed = object(
+        json!({
+            "part":text(),"pivot":xyz,"positions":rows(xyz.clone()),"triangles":triangles,"indices":triangles,
+            "uvs":uv,"corner_uvs":uv,"normals":rows(xyz.clone()),"corner_normals":rows(xyz),
+            "surfaces":{"type":"array","items":surface},"join_seams":{"type":"boolean","default":false}
+        }),
+        &["positions"],
+    );
+    indexed["oneOf"] = json!([{"required":["triangles"]},{"required":["indices"]}]);
+    json!({"description":"Read-only OBJ, static GLB or indexed JSON file in metres. Small triangle arrays may be supplied inline.",
+        "oneOf":[text(),indexed]})
+}
+
+fn review_options() -> Value {
+    let vec3 = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}});
+    let bounds = object(json!({"min":vec3,"max":vec3}), &["min", "max"]);
+    let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":text()});
+    let mut joint = object(
+        json!({"parts":pair,"groups":pair,
+        "components":{"type":"array","minItems":2,"maxItems":2,"items":count()},
+        "kind":{"enum":["crossing","interior"],"default":"crossing"},
+        "required":{"type":"boolean"},"bounds":bounds}),
+        &[],
+    );
+    joint["anyOf"] =
+        json!([{"required":["parts"]},{"required":["groups"]},{"required":["components"]}]);
+    let expectation = json!({"anyOf":[{"type":"integer","minimum":1},{"type":"array","minItems":1,"items":strings()}]});
+    object(
+        json!({
+            "expected_components":{"description":"Default 1 per part. Exact count or list of group sets for one part, or map keyed by part.",
+                "anyOf":[expectation,{"type":"object","additionalProperties":expectation}]},
+            "allowed_contacts":{"type":"array","items":joint},
+            "require_uv":{"type":"boolean"},"require_normals":{"type":"boolean"},
+            "hidden_candidates":{"type":"boolean","default":false},
+            "z_fighting_distance":{"type":"number","minimum":0,"default":0.00005}
+        }),
+        &[],
+    )
+}
+
+fn preview_options() -> Value {
+    let vec3 = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}});
+    let size = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":8192}});
+    let direction = json!({"enum":["front","back","right","left","top","bottom","iso_fr","iso_fl","iso_br","iso_bl"]});
+    let focus = object(json!({"part":text(),"group":text(),"face":count()}), &[]);
+    let reference = object(
+        json!({"path":text(),"blend":{"enum":["pair","alpha","outline","difference"]},
+        "opacity":{"type":"number","minimum":0,"maximum":1}}),
+        &["path", "blend"],
+    );
+    let distance = json!({"type":"number","exclusiveMinimum":0,"description":"Metres from target"});
+    let fov = json!({"type":"number","exclusiveMinimum":0,"maximum":179.999999,"description":"Vertical degrees"});
+    let view = object(
+        json!({"name":text(),"direction":{"anyOf":[direction,vec3]},"target":vec3,
+        "focus":focus,"ray_origin":vec3,"size":size,"distance":distance,"fov_deg":fov,"reference":{"anyOf":[text(),reference]}}),
+        &[],
+    );
+    let map = object(
+        json!({"path":text(),"channel":{"enum":["r","g","b","a"]}}),
+        &["path", "channel"],
+    );
+    let scalar = json!({"anyOf":[text(),map,{"type":"number","minimum":0,"maximum":1}]});
+    let material = object(
+        json!({
+            "base_color":{"anyOf":[text(),{"type":"array","minItems":3,"maxItems":4,
+                "items":{"type":"number","minimum":0,"maximum":1}}]},
+            "normal":text(),"invert_normal_y":{"type":"boolean"},
+            "metallic":scalar,"roughness":scalar,"smoothness":scalar,"ao":{"anyOf":[text(),map]}
+        }),
+        &[],
+    );
+    let materials = json!({"type":"object","additionalProperties":material,
+        "description":"By source name, #index or * for all. Choose roughness or smoothness."});
+    let variant = object(json!({"asset":text(),"materials":materials}), &[]);
+    object(
+        json!({
+            "views":{"type":"array","minItems":1,"items":{"anyOf":[direction,view]}},
+            "modes":{"type":"array","minItems":1,"items":{"enum":["clay","wireframe","normal","face_normal","material"]}},
+            "lights":{"type":"array","minItems":1,"items":vec3,"description":"Camera-space key directions"},
+            "size":size,"target":vec3,"distance":distance,"fov_deg":fov,
+            "measure_distance":{"type":"boolean"},"uv_origin":{"enum":["bottom_left","top_left"]},"materials":materials,
+            "compare":{"type":"array","items":{"anyOf":[text(),variant]}}
+        }),
+        &[],
+    )
 }
 
 pub fn spec(op: &str) -> Spec {
@@ -149,16 +244,29 @@ pub fn spec(op: &str) -> Spec {
             inputs["properties"]["glb"] = json!({"type":"string","minLength":1,
                 "description":"Final flat indexed PolyKeel GLB. Add scene to run declared checks and compare part IDs and triangle counts."});
             inputs["required"] = json!([]);
-            inputs["anyOf"] = json!([{"required":["scene"]},{"required":["glb"]}]);
+            inputs["properties"]["asset"] = source_input();
+            inputs["anyOf"] =
+                json!([{"required":["scene"]},{"required":["glb"]},{"required":["asset"]}]);
+            conditions.push(
+                json!({"if":{"properties":{"inputs":{"required":["asset"]}}},
+                "then":{"properties":{"inputs":object(json!({"asset":{}}),&["asset"])}}}),
+            );
             let mut params = scene_options.clone();
             params["properties"]
                 .as_object_mut()
                 .unwrap()
                 .extend(file_options["properties"].as_object().unwrap().clone());
+            params["properties"]["review"] = review_options();
+            conditions.push(requires_input(
+                "asset",
+                &object(json!({"review":{}}), &[]),
+                false,
+            ));
             conditions.push(requires_input("glb", &file_options, true));
             conditions.push(requires_input("scene", &scene_options, false));
-            writes =
-                &["optional audit.json and keel_result.json when output_dir and glb are supplied"];
+            writes = &[
+                "optional audit.json (glb) or review.json (asset) and keel_result.json with output_dir",
+            ];
             let cost = object(
                 json!({
                     "placements":count(),"unique_meshes":count(),"stored_meshes":count(),"scene_vertices":count(),
@@ -209,7 +317,23 @@ pub fn spec(op: &str) -> Spec {
                 &["checks_run"],
             );
             result["anyOf"] = json!([{"required":["revision"]},{"required":["cost","file_checks","skipped_checks","largest_parts","largest_meshes"]}]);
-            (params, result)
+            let asset_result = object(
+                json!({
+                    "format":{"enum":["obj","glb","indexed"]},"join_seams":{"type":"boolean"},"cost":{"type":"object"},"parts":count(),
+                    "components":count(),"closed_components":count(),"counts":{"type":"object"},
+                    "contacts":{"type":"object"},"warnings":strings(),"hidden_candidates":count(),"missing_contact_indices":{"type":"array","items":count()}
+                }),
+                &[
+                    "format",
+                    "cost",
+                    "components",
+                    "parts",
+                    "closed_components",
+                    "counts",
+                    "contacts",
+                ],
+            );
+            (params, json!({"oneOf":[result,asset_result]}))
         }
         "patch" => {
             inputs = object(
@@ -229,19 +353,33 @@ pub fn spec(op: &str) -> Spec {
             )
         }
         "inspect" => {
-            writes = &["PNG", "keel_result.json"];
+            writes = &["PNG", "captures.json for assets", "keel_result.json"];
+            inputs["properties"]["asset"] = source_input();
+            inputs["required"] = json!([]);
+            inputs["oneOf"] = json!([{"required":["scene"]},{"required":["asset"]}]);
+            let scene = object(
+                json!({"target":{"oneOf":[text(),names],"description":"Part ID or list of part IDs"},
+                "direction":{"enum":["front","back","right","left","top","bottom","iso_fr","iso_fl","iso_br","iso_bl"],"default":"iso_fr"},
+                "preset":{"enum":["quick384","vision512","detail768","review1024","showcase1080","sheet4"],"default":"quick384"},
+                "mode":{"enum":["clay","material_preview","wireframe","control_cage","face_normal","hard_edge","crease_mask","part_id","error_overlay","depth","x_ray"],"default":"clay"}}),
+                &["target"],
+            );
+            let asset = object(json!({"preview":preview_options()}), &[]);
+            for (role, parameters) in [("scene", &scene), ("asset", &asset)] {
+                conditions.push(json!({"if":{"properties":{"inputs":{"required":[role]}}},
+                    "then":{"properties":{"params":parameters}}}));
+            }
+            let before = object(
+                json!({"target":{"oneOf":[text(),names]},"width_px":count(),"height_px":count(),"images":count()}),
+                &["target", "width_px", "height_px", "images"],
+            );
+            let after = object(
+                json!({"images":count(),"captures":text(),"adapter":text(),"backend":text(),"warnings":strings()}),
+                &["images", "captures", "adapter", "backend", "warnings"],
+            );
             (
-                object(
-                    json!({"target":{"oneOf":[text(),names],"description":"Part ID or list of part IDs"},
-               "direction":{"enum":["front","back","right","left","top","bottom","iso_fr","iso_fl","iso_br","iso_bl"],"default":"iso_fr"},
-               "preset":{"enum":["quick384","vision512","detail768","review1024","showcase1080","sheet4"],"default":"quick384"},
-               "mode":{"enum":["clay","material_preview","wireframe","control_cage","face_normal","hard_edge","crease_mask","part_id","error_overlay","depth","x_ray"],"default":"clay"}}),
-                    &["target"],
-                ),
-                object(
-                    json!({"target":{"oneOf":[text(),names]},"width_px":count(),"height_px":count(),"images":count()}),
-                    &["target", "width_px", "height_px", "images"],
-                ),
+                json!({"type":"object","oneOf":[scene,asset]}),
+                json!({"oneOf":[before,after]}),
             )
         }
         "compile" => {

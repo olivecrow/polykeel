@@ -1,4 +1,4 @@
-"""Polykeel Fluent SDK v2. Build a local DAG and send Scene v1 JSON over stdio.
+"""PolyKeel Python SDK. Build a local DAG and send Scene v1 JSON over stdio.
 
     scene = Scene("Stand")
     scene.part("base", Geo.box([1, .1, 1])).finish(.01).smooth(45)
@@ -23,18 +23,68 @@ from types import MappingProxyType
 from uuid import uuid4
 
 
+__version__ = "0.1.0"
+SDK_REVISION = 1
+
+
+class CompatibilityError(RuntimeError):
+    """The executable cannot serve this SDK. No extra probe on normal jobs."""
+
+    def __init__(self, exe, detail):
+        super().__init__(
+            f"PolyKeel SDK/CLI mismatch at {exe}: {detail}. "
+            f"Expected PolyKeel {__version__}, sdk_revision {SDK_REVISION}, v1. "
+            "Run polykeel describe --json and refresh the executable and "
+            "sdk/python/polykeel.py from the same build, then restart the session."
+        )
+
+
+def _compatible(exe, response, *, session=False, require=()):
+    if not isinstance(response, dict):
+        raise CompatibilityError(exe, "expected a JSON object")
+    key = "protocol_version" if session else "interface_version"
+    if (response.get("tool") != "polykeel" or response.get(key) != 1
+            or response.get("version") != __version__
+            or response.get("sdk_revision") != SDK_REVISION):
+        raise CompatibilityError(exe, f"got {response.get('tool', '?')} "
+                                 f"{response.get('version', '?')}, "
+                                 f"sdk_revision {response.get('sdk_revision', 'missing')}, "
+                                 f"{key} {response.get(key, 'missing')}")
+    available = response.get("capabilities" if session else "features", [])
+    if not isinstance(available, list) or not all(isinstance(k, str) for k in available):
+        raise CompatibilityError(exe, "invalid feature list")
+    missing = set([require] if isinstance(require, str) else require).difference(available)
+    if missing:
+        raise CompatibilityError(exe, "missing " + ", ".join(sorted(missing)))
+    return response
+
+
+def describe(exe_path=None, *, require=()):
+    """Read actual one-shot capabilities once, without loading a scene or GPU."""
+    exe = exe_path or _executable()
+    call = subprocess.run([exe, "describe", "--json"], capture_output=True, encoding="utf-8")
+    try:
+        info = json.loads(call.stdout)
+    except ValueError as exc:
+        raise CompatibilityError(exe, f"describe --json unavailable (exit {call.returncode})") from exc
+    if call.returncode:
+        raise CompatibilityError(exe, f"describe --json failed (exit {call.returncode})")
+    return _compatible(exe, info, require=require)
+
+
 def _fields(**values):
     return {key: value for key, value in values.items() if value is not None}
 
 
 def _executable():
-    root = Path(__file__).resolve().parents[2] / "target"
+    root = Path(__file__).resolve().parents[2]
     name = "polykeel.exe" if os.name == "nt" else "polykeel"
-    for profile in ("release", "debug"):
-        path = root / profile / name
+    for folder in (root/"target"/"release", root/"target"/"debug", root):
+        path = folder / name
         if path.is_file():
             return path
-    raise FileNotFoundError("Build polykeel-cli or specify exe_path")
+    raise FileNotFoundError(f"No {name} at {root} or in target/release or target/debug. "
+                            "Build polykeel-cli or specify exe_path.")
 
 
 class PolykeelError(RuntimeError):
@@ -60,24 +110,47 @@ def check_glb(path, *, require_uv=(), allow_open=(), budgets=None,
 
     params = _fields(budgets=budgets, require_uv=names(require_uv), allow_open=names(allow_open),
                      checks=None if checks is None else names(checks))
+    return _job("check", _fields(glb=path, scene=scene), params, output_dir, exe_path)
+
+
+def check_asset(path, *, output_dir=None, exe_path=None, **review):
+    """Read one OBJ, GLB, indexed JSON path or small dict. output_dir retains review.json."""
+    response = _job("check", {"asset": path}, {"review": review}, output_dir, exe_path)
+    return dict(response["result"], passed=response["passed"], findings=response["diagnostics"])
+
+
+def inspect_asset(path, output_dir, *, exe_path=None, **preview):
+    """Capture one asset and optional comparison variants. Return paths and camera manifest."""
+    response = _job("inspect", {"asset": path}, {"preview": preview}, output_dir, exe_path)
+    info = response["result"]
+    manifest = Path(output_dir) / info["captures"]
+    captures = json.loads(manifest.read_bytes())["captures"]
+    paths = [str(manifest.parent / c[k]) for c in captures
+             for k in ("path", "diff", "reference") if k in c]
+    return dict(paths=paths, manifest=str(manifest), adapter=info["adapter"],
+                backend=info["backend"], warnings=info["warnings"])
+
+
+def _job(op, inputs, params, output_dir, exe_path):
     job = _fields(interface_version=1, request_id=uuid4().hex, params=params,
-                  inputs=_fields(glb=path, scene=scene), output_dir=output_dir)
-    call = subprocess.run([exe_path or _executable(), "check", "--request", "-", "--json"],
+                  inputs=inputs, output_dir=output_dir)
+    exe = exe_path or _executable()
+    call = subprocess.run([exe, op, "--request", "-", "--json"],
                           input=json.dumps(job, default=os.fspath, allow_nan=False),
                           encoding="utf-8", capture_output=True)
     try:
         result = json.loads(call.stdout)
     except ValueError as e:
-        raise RuntimeError(f"Missing check response (exit {call.returncode})") from e
-    if (not isinstance(result, dict) or result.get("tool") != "polykeel"
-            or result.get("interface_version") != 1 or result.get("operation") != "check"
-            or result.get("request_id") != job["request_id"]):
-        raise RuntimeError("Unexpected check response")
+        raise CompatibilityError(exe, f"missing {op} response (exit {call.returncode})") from e
+    _compatible(exe, result)
+    if result.get("operation") != op or result.get("request_id") != job["request_id"]:
+        raise RuntimeError(f"Unexpected {op} response")
     if result.get("ok") is False and call.returncode in (1, 2) and result.get("passed") is None:
         raise PolykeelError(result["error"])
-    if (result.get("ok") is not True or call.returncode not in (0, 3)
-            or result.get("passed") is not (call.returncode == 0)):
-        raise RuntimeError("Unexpected check result or exit status")
+    valid = ((call.returncode in (0, 3) and result.get("passed") is (call.returncode == 0))
+             if op == "check" else call.returncode == 0)
+    if result.get("ok") is not True or not valid:
+        raise RuntimeError(f"Unexpected {op} result or exit status")
     return result
 
 
@@ -165,9 +238,12 @@ class PolykeelSession:
                 encoding="utf-8", errors="strict", bufsize=1,
             )
             try:
-                description = self.describe()
-                if description["protocol_version"] != 1:
-                    raise RuntimeError("Unsupported Polykeel protocol")
+                try:
+                    description = self.describe()
+                except (EOFError, BrokenPipeError, ValueError, PolykeelError) as exc:
+                    raise CompatibilityError(self.exe_path, f"stdio negotiation failed ({exc})") from exc
+                _compatible(self.exe_path, description, session=True,
+                            require=("check_asset", "inspect_asset", "loft_preserve_samples"))
                 self._capabilities = frozenset(description.get("capabilities", ()))
             except BaseException:
                 self._stop()
@@ -254,6 +330,22 @@ class PolykeelSession:
         if isinstance(scene_dict, SceneBuilder):
             scene_dict = scene_dict.to_dict()
         return self._load(replace, base_revision, inline=scene_dict, base_dir=base_dir)
+
+    def load_asset(self, source, *, replace=True, base_revision=None):
+        """Keep a read-only file or indexed dict for repeated QA and inspection."""
+        return self._load(replace, base_revision, asset=source)
+
+    def check_asset(self, *, details=False, **review):
+        """Re-evaluate intent against cached measurements of the loaded asset."""
+        return self._rpc("check", review=review, details=details, revision=self.revision)
+
+    def inspect_asset(self, out_dir, **preview):
+        """Reuse the loaded asset, GPU buffers and images. Use a fresh directory."""
+        return self._rpc("inspect", preview=preview, out_dir=out_dir, revision=self.revision)
+
+    def asset_faces(self, *faces):
+        """Return source records for up to 64 zero-based triangle IDs."""
+        return self._rpc("query", kind="asset_faces", faces=faces)["faces"]
 
     def load_mesh(self, positions, triangles, *, edges=None, part_id="mesh", prepare=True,
                   replace=True, base_revision=None):
@@ -976,6 +1068,133 @@ def curve_segments(radius, tolerance=0.0005, min_seg=8, max_seg=64) -> int:
     return max_seg if angle == 0 else min(max_seg, max(min_seg, math.ceil(math.pi / angle)))
 
 
+def pixel_tolerance(distance, fov_deg, height_px, pixels=.5):
+    """Metres spanning pixels at a given camera depth and vertical FOV."""
+    if (_number(distance, "distance") <= 0 or not 0 < _number(fov_deg, "fov_deg") < 180
+            or type(height_px) is not int or height_px <= 0 or _number(pixels, "pixels") <= 0):
+        raise ValueError("expected positive distance, height_px, pixels and 0 < fov_deg < 180")
+    return 2 * distance * math.tan(math.radians(fov_deg) * .5) * pixels / height_px
+
+
+def adaptive_curve(point, *, tolerance=.0005, segments=4, max_segments=4096, closed=False):
+    """Sample a 2D profile or 3D path on t=0..1. Test quarter-point chord error.
+
+    Supply enough initial segments to expose narrow features. Closed curves
+    must return to their starting point. The closing vertex is not repeated.
+    """
+    if (_number(tolerance, "tolerance") <= 0 or type(segments) is not int
+            or type(max_segments) is not int or not (3 if closed else 1) <= segments <= max_segments):
+        raise ValueError("invalid tolerance or segment budget")
+    start = tuple(point(0.))
+    if len(start) not in (2, 3):
+        raise ValueError("expected 2D or 3D curve points")
+    cache = {0.: _finite_components(start, len(start), "curve point")}
+
+    def sample(t):
+        if t not in cache:
+            cache[t] = _finite_components(tuple(point(t)), len(start), "curve point")
+        return cache[t]
+
+    if closed and math.dist(sample(1.), start) > tolerance:
+        raise ValueError("closed curve endpoints differ")
+    if closed:
+        cache[1.] = start
+    points = [start]
+    stack = [(i/segments, (i+1)/segments) for i in reversed(range(segments))]
+    while stack:
+        lo, hi = stack.pop()
+        a, b = sample(lo), sample(hi)
+        chord = tuple(y-x for x, y in zip(a, b))
+        length2 = sum(x*x for x in chord)
+        for fraction in (.5, .25, .75):
+            p = sample(lo+(hi-lo)*fraction)
+            d = sum((x-y)*c for x, y, c in zip(p, a, chord))
+            u = max(0., min(1., d/length2)) if length2 else 0.
+            if math.dist(p, tuple(x+u*c for x, c in zip(a, chord))) > tolerance:
+                mid = (lo+hi)*.5
+                if len(points)+len(stack) >= max_segments or not lo < mid < hi:
+                    raise ValueError("curve tolerance exceeds max_segments")
+                stack.extend(((mid, hi), (lo, mid)))
+                break
+        else:
+            points.append(b)
+    return points[:-1] if closed else points
+
+
+def _relief(size, height, tolerance, subdivisions, max_depth, max_triangles):
+    """Sample a height function with a shared integer lattice on cell borders."""
+    from bisect import bisect_left
+    from collections import defaultdict
+    from functools import lru_cache
+
+    w, h = _finite_components(_pair(size), 2, "size")
+    nx, ny = _pair(subdivisions)
+    if (min(w, h, _number(tolerance, "tolerance")) <= 0
+            or any(type(n) is not int or n <= 0 for n in (nx, ny, max_triangles))
+            or type(max_depth) is not int or not 0 <= max_depth <= 24):
+        raise ValueError("invalid relief sampling parameters")
+    if 2*nx*ny > max_triangles:
+        raise ValueError("initial relief grid exceeds max_triangles")
+    step = 2 << max_depth
+    dx, dy = w/(nx*step), h/(ny*step)
+
+    @lru_cache(maxsize=None)
+    def z(i, j):
+        return _number(height(i*dx-w*.5, j*dy-h*.5), "height")
+
+    leaves, corners = [], set()
+    stack = [(x*step, y*step, step) for x in reversed(range(nx)) for y in reversed(range(ny))]
+    while stack:
+        x, y, s = stack.pop()
+        u, v, d = x+s, y+s, s//2
+        a, b, c, e = z(x,y), z(u,y), z(u,v), z(x,v)
+        # Use the shorter 3D diagonal. Test its center and each edge midpoint.
+        first = abs(a-c) <= abs(b-e)
+        error = max(abs(z(x+d,y+d) - .5*(a+c if first else b+e)),
+                    abs(z(x+d,y) - .5*(a+b)), abs(z(u,y+d) - .5*(b+c)),
+                    abs(z(x+d,v) - .5*(c+e)), abs(z(x,y+d) - .5*(e+a)))
+        if error > tolerance:
+            if d == 1 or 2*(len(stack)+len(leaves)+4) > max_triangles:
+                raise ValueError("relief tolerance exceeds max_depth or max_triangles")
+            stack.extend([(x+d,y+d,d), (x,y+d,d), (x+d,y,d), (x,y,d)])
+        else:
+            leaves.append((x, y, u, v, first))
+            corners.update(((x,y), (u,y), (u,v), (x,v)))
+
+    # Include every finer neighbor's edge points before triangulating a leaf.
+    # Only transition cells need a center vertex, even across several levels.
+    rows, cols = defaultdict(list), defaultdict(list)
+    for x, y in sorted(corners):
+        rows[y].append(x)
+        cols[x].append(y)
+
+    def between(values, lo, hi):
+        return values[bisect_left(values, lo)+1:bisect_left(values, hi)]
+
+    vertices, faces, ids = [], [], {}
+
+    def index(x, y):
+        if (x, y) not in ids:
+            ids[x,y] = len(vertices)
+            vertices.append((x*dx-w*.5, y*dy-h*.5, z(x,y)))
+        return ids[x,y]
+
+    for x, y, u, v, first in leaves:
+        a, b, c, e = index(x,y), index(u,y), index(u,v), index(x,v)
+        ring = [a, *(index(i,y) for i in between(rows[y], x, u)),
+                b, *(index(u,j) for j in between(cols[u], y, v)),
+                c, *(index(i,v) for i in reversed(between(rows[v], x, u))),
+                e, *(index(x,j) for j in reversed(between(cols[x], y, v)))]
+        if len(ring) == 4:
+            faces.extend(((a,b,c), (a,c,e)) if first else ((a,b,e), (b,c,e)))
+        else:
+            center = index((x+u)//2, (y+v)//2)
+            faces.extend((center,i,j) for i,j in zip(ring,ring[1:]+ring[:1]))
+        if len(faces) > max_triangles:
+            raise ValueError("stitched relief exceeds max_triangles")
+    return vertices, faces
+
+
 class _Selector(dict):
     """A JSON-native SelectorAst. Space and guard belong to the entire predicate."""
 
@@ -1443,9 +1662,10 @@ class Geo(_Node):
                    mode=mode, axis=_axis(axis), **options)
 
     @staticmethod
-    def loft(sections, closed_v=False, caps=None, **options):
+    def loft(sections, closed_v=False, caps=None, *, preserve_samples=None, **options):
         rings = [s._ring() if isinstance(s, Section) else s for s in sections]
-        return Geo("loft", sections=rings, closed_v=closed_v, caps=caps, **options)
+        return Geo("loft", sections=rings, closed_v=closed_v, caps=caps,
+                   preserve_samples=preserve_samples, **options)
 
     @staticmethod
     def sweep(profile, path, frame="bishop", miter_limit=None, up_hint=None, **options):
@@ -1479,6 +1699,15 @@ class Geo(_Node):
     def curve_shell(path, profile, thickness, offset=None):
         return Geo("curve_shell", path=_curve(path), profile=_as_profile(profile),
                    thickness=thickness, offset=offset)
+
+    @staticmethod
+    def relief(size, height, *, tolerance=.0005, subdivisions=4, max_depth=6, max_triangles=100000):
+        """Open XY patch centered at zero. Sample height(x,y) in metres along +Z.
+
+        Initial cells must resolve the smallest feature. Only cells with excessive
+        sampled interpolation error subdivide. Use solidify() to add a rim and back.
+        """
+        return Geo.poly_build(*_relief(size, height, tolerance, subdivisions, max_depth, max_triangles))
 
     @staticmethod
     def poly_build(vertices, faces, **options):
@@ -2109,7 +2338,9 @@ class SceneBuilder:
         """Sections are {profile, transform?} or (profile, translation) pairs along Z."""
         rings = []
         for section in sections:
-            if isinstance(section, dict):
+            if isinstance(section, Section):
+                ring = section._ring()
+            elif isinstance(section, dict):
                 ring = dict(section)
             elif isinstance(section, str):
                 ring = dict(profile=section)
@@ -2118,7 +2349,8 @@ class SceneBuilder:
                 if isinstance(offset, (int, float)):
                     offset = [0, 0, offset]
                 ring = dict(profile=profile, transform=dict(translation=offset))
-            ring["profile"] = self._profile(id, ring["profile"])
+            if "profile" in ring:
+                ring["profile"] = self._profile(id, ring["profile"])
             rings.append(ring)
         return self._shape(id, "loft", sections=rings, **options)
 

@@ -2,7 +2,7 @@
 
 **v0.1.0-beta.1** · Headless Rust modeler · JSON CLI & Python · MIT
 
-[Operation index](docs/operations.md) | [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
+[Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
 
 Describe a model in JSON, change one part, check the geometry and export a GLB or OBJ. An agent can work by part ID and read the results without opening an editor. The same scene drives the model, inspection images and geometry handoff.
 

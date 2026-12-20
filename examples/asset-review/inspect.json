@@ -1,0 +1,11 @@
+{
+  "interface_version": 1,
+  "request_id": "inspect-fitting",
+  "inputs": {"asset": "fixture.json"},
+  "params": {"preview": {
+    "views": ["iso_fr", {"direction":"front", "focus":{"group":"tip"}}],
+    "modes": ["material", "wireframe"],
+    "materials": {"#2":{"base_color":[0.6,0.24,0.05], "metallic":0.65}}
+  }},
+  "output_dir": "../../out/fitting"
+}

@@ -117,6 +117,45 @@ fn add_candidate(patches: &mut Vec<Patch>, a: Triangle, b: Triangle, opt: Coplan
     }
 }
 
+/// Triangle evidence for a source asset. Reuse the same gap-clipped
+/// intersection as the assembly check, before merging triangles into patches.
+pub(crate) fn plane_overlap(
+    a: Triangle,
+    b: Triangle,
+    opt: CoplanarOptions,
+) -> Option<(DVec3, f64)> {
+    let na = triangle_normal(a);
+    let nb = triangle_normal(b);
+    let dot = na.dot(nb);
+    if dot.abs() < opt.max_angle_deg.to_radians().cos() {
+        return None;
+    }
+    let axis = na + nb * dot.signum();
+    // A shared edge or vertex has zero projected area. Reject it before
+    // allocating planar rings. Avoid treating coplanar neighbors as overlaps.
+    for (x, y) in [(a, b), (b, a)] {
+        for i in 0..3 {
+            let origin = x[i];
+            let edge = x[(i + 1) % 3] - origin;
+            let inward = axis.cross(edge) * triangle_normal(x).dot(axis).signum();
+            if y.iter()
+                .all(|&point| (point - origin).dot(inward) <= inward.length() * 1e-12)
+            {
+                return None;
+            }
+        }
+    }
+    let mut patches = vec![];
+    add_candidate(&mut patches, a, b, opt);
+    let patch = patches.first()?;
+    let ring = patch.rings.first()?;
+    if signed_area(ring).abs() <= opt.min_area {
+        return None;
+    }
+    let center = ring.iter().map(|&p| patch.lift(p)).sum::<DVec3>() / ring.len() as f64;
+    Some((center, patch.distance))
+}
+
 fn visibility(
     scene: &SceneAssembly,
     patch: &Patch,

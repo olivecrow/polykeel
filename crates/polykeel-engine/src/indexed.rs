@@ -142,15 +142,7 @@ impl Session {
         replace: bool,
         base_revision: Option<Revision>,
     ) -> Result<LoadResult> {
-        if ((self.doc.is_some() || self.indexed.is_some())
-            && (!replace || base_revision != Some(self.revision)))
-            || base_revision.is_some_and(|r| r != self.revision)
-        {
-            return Err(error(
-                DiagnosticCode::RevisionConflict,
-                "replace requires current base_revision",
-            ));
-        }
+        self.check_replace(replace, base_revision)?;
         let source = Arc::new(io::read_indexed_mesh(&input.positions, &input.triangles)?);
         let mut mesh = EditableMesh::from_triangles(source.clone())?;
         if let Some(path) = input.edges {

@@ -1,15 +1,30 @@
-# PolyKeel · agent quick start
+# PolyKeel for agents
 
-Run `polykeel describe --json` once per build. Use `operations` for jobs, `features` for optional support and `session.only` for stdio methods. Read one schema with `polykeel describe check --schema --json`.
+Run `polykeel describe --json` once per build. Check `version`, `sdk_revision`, `features` and `session.only`. This source uses `0.1.0`, SDK revision `1` and interface v1. A release tag alone cannot establish compatibility. For one schema use `polykeel describe check --schema --json`.
 
-[Find a modeling call](docs/operations.md) · [repeat posts](examples/path-fence/README.md) · [edit a mesh](examples/mesh-edits/README.md) · [pick and subdivide a region](docs/local-edit.md) · [tile LOD0](examples/tiled-wall/README.md) · [scatter or transfer](examples/world-details/README.md) · [check a GLB](examples/file-check/README.md)
+## Check and view a saved mesh
 
-Save `lamp.json` at the package root.
+Require `check_asset` and `inspect_asset`. Run `polykeel check --request examples/asset-review/check.json --json`. For one OBJ, GLB or indexed JSON, set `inputs.asset` to its path and start with `params:{}`. Use `inspect` with `params:{"preview":{"views":["front","back","right","iso_fr"]}}` and a fresh `output_dir`.
+
+For repeated work, put `sdk/python` on `PYTHONPATH` and keep one terminal session.
+
+```python
+from polykeel import PolykeelSession
+
+with PolykeelSession() as pk:
+    pk.load_asset("model.obj")
+    print(pk.check_asset())
+    pk.inspect_asset("views", views=["front", "iso_fr"], modes=["clay", "wireframe"])
+```
+
+[Declare expected shells and joint bounds, inspect specific faces or compare materials](docs/asset-review.md). Preserve strict defaults until the design explains a finding. Use `check_glb(path)` for the [flat export contract](examples/file-check/README.md).
+
+## Build and edit
+
+Save `lamp.json` at the package root. Run `polykeel check --request lamp.json --json`.
 
 ```json
 {"interface_version":1,"request_id":"lamp-1","inputs":{"scene":"examples/desk-lamp/scene.json"},"params":{}}
 ```
 
-Run `polykeel check --request lamp.json --json`. Require exit 0 and `passed:true`. Exit 3 means failed checks or a rejected edit, 2 means fix the request, 1 means execution or validation could not finish. Read `error.code` or `diagnostics`.
-
-Preview `patch` with `dry_run:true`. Check `would_apply`. Use fresh output directories for writes. For repeated edits, keep one `serve --stdio` process open through the [Python SDK or JSON-RPC](docs/agent-use.md#reuse-a-session). Load the mesh once and group related steps in one patch. Keep placement records in Python. Save and compile the scene. Use Python `check_glb(path)` or the CLI `check` job with `inputs.glb`.
+Require exit 0 and `passed:true`. Exit 3 means failed checks or a rejected edit, 2 means fix the request, 1 means execution failed. Read `error.code` or `diagnostics`. Use `patch` with `dry_run:true`, check `would_apply` and group related edits. [Modeling calls](docs/operations.md) · [Local edits](docs/local-edit.md) · [Session protocol](docs/agent-use.md#reuse-a-session)

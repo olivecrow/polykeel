@@ -1,5 +1,26 @@
 use super::*;
 use polykeel_render::HeadlessRenderer;
+/// Optional features common to file jobs and warm sessions.
+pub const MODELING_FEATURES: &[&str] = &[
+    "indexed_mesh",
+    "check_asset",
+    "inspect_asset",
+    "loft_preserve_samples",
+    "subdivide_selected",
+    "curve_deform",
+    "project_vertices",
+    "grow_faces",
+    "bridge_loops",
+    "bisect",
+    "check_instance_phase",
+    "transfer_surface",
+    "cleanup",
+    "loop_cut",
+    "bend",
+    "taper",
+    "twist",
+];
+
 #[derive(Clone, Debug, Serialize)]
 pub struct DescribeReport {
     pub version: &'static str,
@@ -85,6 +106,7 @@ pub(crate) struct Snapshot {
 }
 #[derive(Default)]
 pub struct Session {
+    pub(crate) asset: Option<asset::Asset>,
     pub(crate) indexed: Option<indexed::IndexedPart>,
     pub(crate) doc: Option<Arc<SceneDocument>>,
     pub(crate) inputs: eval::Inputs,
@@ -111,35 +133,25 @@ impl Session {
             version: env!("CARGO_PKG_VERSION"),
             schema_version: 1,
             gpu_initialized: self.renderer.is_some(),
-            capabilities: vec![
-                "indexed_mesh",
-                "subdivide_selected",
-                "build",
-                "query",
-                "sample_path",
-                "scatter_surface",
-                "curve_deform",
-                "project_vertices",
-                "grow_faces",
-                "bridge_loops",
-                "bisect",
-                "check_instance_phase",
-                "transfer_surface",
-                "cleanup",
-                "loop_cut",
-                "bend",
-                "taper",
-                "twist",
-                "patch",
-                "compact",
-                "review",
-                "check",
-                "inspect",
-                "compile",
-                "checkpoint",
-                "uv_handoff",
-                "bake_handoff",
-            ],
+            capabilities: MODELING_FEATURES
+                .iter()
+                .copied()
+                .chain([
+                    "build",
+                    "query",
+                    "sample_path",
+                    "scatter_surface",
+                    "patch",
+                    "compact",
+                    "review",
+                    "check",
+                    "inspect",
+                    "compile",
+                    "checkpoint",
+                    "uv_handoff",
+                    "bake_handoff",
+                ])
+                .collect(),
             presets: vec![
                 Quick384,
                 Vision512,
@@ -177,7 +189,8 @@ impl Session {
                 .doc
                 .as_ref()
                 .map(|d| d.scene_id.clone())
-                .or_else(|| self.indexed.as_ref().map(|p| p.id.to_string())),
+                .or_else(|| self.indexed.as_ref().map(|p| p.id.to_string()))
+                .or_else(|| self.asset.as_ref().map(|_| "asset".into())),
             revision: self.revision,
             review_revision: self.review_revision(),
             gpu_initialized: self.renderer.is_some(),
@@ -246,14 +259,12 @@ impl Session {
             base_revision,
         )
     }
-    pub fn load_inline(
-        &mut self,
-        doc: SceneDocument,
-        base_dir: Option<PathBuf>,
+    pub(crate) fn check_replace(
+        &self,
         replace: bool,
         base_revision: Option<Revision>,
-    ) -> Result<LoadResult> {
-        if ((self.doc.is_some() || self.indexed.is_some())
+    ) -> Result<()> {
+        if ((self.doc.is_some() || self.indexed.is_some() || self.asset.is_some())
             && (!replace || base_revision != Some(self.revision)))
             || base_revision.is_some_and(|r| r != self.revision)
         {
@@ -262,6 +273,17 @@ impl Session {
                 "replace requires current base_revision",
             ));
         }
+        Ok(())
+    }
+
+    pub fn load_inline(
+        &mut self,
+        doc: SceneDocument,
+        base_dir: Option<PathBuf>,
+        replace: bool,
+        base_revision: Option<Revision>,
+    ) -> Result<LoadResult> {
+        self.check_replace(replace, base_revision)?;
         doc.validate_references()?;
         let base = match base_dir {
             Some(b) => b.canonicalize().unwrap_or(b),

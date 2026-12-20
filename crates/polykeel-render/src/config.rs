@@ -174,12 +174,25 @@ pub struct RenderConfig {
     pub wire: WireConfig,
     pub visibility: VisibilityFilter,
     pub camera: CameraSpec,
+    /// Optional view center or subset to frame, retaining the full depth range.
+    pub target: Option<DVec3>,
+    pub focus: Option<polykeel_core::Aabb3>,
+    /// Camera-space direction from the subject to the studio key.
+    pub key_light: Option<DVec3>,
+    pub monochrome: bool,
+    pub corner_normals: bool,
     /// World-space positions resolved by the engine for this snapshot.
     pub highlight_vertices: Vec<DVec3>,
     pub highlight_edges: Vec<(DVec3, DVec3)>,
 }
 
 impl RenderConfig {
+    pub(crate) fn light(&self) -> DVec3 {
+        self.key_light
+            .unwrap_or(DVec3::new(-0.74, 0.95, 0.64))
+            .normalize()
+    }
+
     pub(crate) fn studio_shadows(&self) -> bool {
         self.preset == CapturePreset::Showcase1080
             && matches!(

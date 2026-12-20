@@ -14,6 +14,7 @@ struct Settings {
     wire: vec4f,
     params: vec4f,
     ground: vec4f,
+    key_direction: vec4f,
     flags: vec4u,
 }
 @group(0) @binding(0) var<uniform> u: Settings;
@@ -22,6 +23,8 @@ struct Settings {
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var roughness: texture_2d<f32>;
 @group(0) @binding(5) var previous: texture_2d<f32>;
+@group(0) @binding(6) var metallic: texture_2d<f32>;
+@group(0) @binding(7) var occlusion: texture_2d<f32>;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 
@@ -190,12 +193,13 @@ fn light(n: vec3f, v: vec3f, l: vec3f, radiance: vec3f, base: vec3f, metal: f32,
     return radiance*nl*(diffuse+distribution*visibility*f);
 }
 
-fn studio(n: vec3f, v: vec3f, base: vec3f, metal: f32, rough: f32, key: f32) -> vec3f {
+fn studio(n: vec3f, v: vec3f, base: vec3f, metal: f32, rough: f32, key: f32, ao: f32) -> vec3f {
     let sky = mix(vec3f(0.065,0.055,0.052),vec3f(0.38,0.44,0.55),saturate(n.y*0.5+0.5));
     let reflection = reflect(-v,n);
     let env = mix(vec3f(0.07,0.08,0.11),vec3f(0.67,0.78,0.94),smoothstep(-0.2,0.6,reflection.y));
     var result = base*sky*(1.-metal) + env*fresnel(mix(vec3f(0.04),base,metal),dot(v,n))*(1.-0.65*rough);
-    result += key*light(n,v,normalize(vec3f(-0.74,0.95,0.64)),vec3f(3.65,3.32,2.96),base,metal,rough);
+    result *= ao;
+    result += key*light(n,v,u.key_direction.xyz,vec3f(3.65,3.32,2.96),base,metal,rough);
     result += light(n,v,normalize(vec3f(0.85,0.07,0.44)),vec3f(0.78,0.98,1.35),base,metal,rough);
     result += light(n,v,normalize(vec3f(0.40,0.66,-0.83)),vec3f(3.5,4.25,5.1),base,metal,rough);
     return result;
@@ -227,7 +231,10 @@ fn studio(n: vec3f, v: vec3f, base: vec3f, metal: f32, rough: f32, key: f32) -> 
         let point = 1.-smoothstep(2.,3.,corner);
         return vec4f(mix(vec3f(0.02,0.32,0.51),vec3f(1.,0.54,0.06),point),max(point,line)*opacity);
     }
-    if mode == 4u {return vec4f(linear_rgb(face*0.5+0.5),opacity);}
+    if mode == 4u {
+        let display = select(face, normalize(f.normal), (u.flags.w & 128u) != 0u);
+        return vec4f(linear_rgb(display*0.5+0.5),opacity);
+    }
     if mode == 7u {return vec4f(linear_rgb(u.base.rgb),1.);}
     if mode == 9u {
         let linear_depth = (-f.eye_space.z-u.params.z)/(u.params.w-u.params.z);
@@ -249,11 +256,13 @@ fn studio(n: vec3f, v: vec3f, base: vec3f, metal: f32, rough: f32, key: f32) -> 
     var base = vec3f(0.48,0.515,0.56);
     var alpha = opacity;
     var rough = u.surface.x;
+    var metal = u.emissive_metal.w;
+    var ao = 1.;
     if mode == 1u {
         base = u.base.rgb*f.color.rgb;
         alpha *= u.base.a*f.color.a;
         if (u.flags.w & 1u) != 0u {
-            let sample_color = textureSampleLevel(albedo,smp,uv,0.);
+            let sample_color = textureSampleGrad(albedo,smp,uv,du,dv);
             base *= sample_color.rgb;
             alpha *= sample_color.a;
         } else if u.flags.z != 0u {
@@ -266,20 +275,27 @@ fn studio(n: vec3f, v: vec3f, base: vec3f, metal: f32, rough: f32, key: f32) -> 
             if abs(determinant) > 1e-12 && length(tangent)>1e-10 {
                 let t = normalize(tangent - n*dot(n,tangent))*sign(determinant);
                 let b = normalize(cross(n,t))*sign(determinant*dot(cross(dx,dy),n));
-                let normal_map = textureSampleLevel(normals,smp,uv,0.).xyz*2.-1.;
+                var normal_map = textureSampleGrad(normals,smp,uv,du,dv).xyz*2.-1.;
+                if (u.flags.w & 512u) != 0u {normal_map.y = -normal_map.y;}
                 n = normalize(mat3x3f(t,b,n)*normal_map);
             }
         }
-        if (u.flags.w & 4u) != 0u {rough *= textureSampleLevel(roughness,smp,uv,0.).r;}
+        if (u.flags.w & 4u) != 0u {
+            let r = textureSampleGrad(roughness,smp,uv,du,dv)[(u.flags.w >> 10u) & 3u];
+            rough *= select(r, 1.-r, (u.flags.w & 64u) != 0u);
+        }
+        if (u.flags.w & 16u) != 0u {metal *= textureSampleGrad(metallic,smp,uv,du,dv)[(u.flags.w >> 12u) & 3u];}
+        if (u.flags.w & 32u) != 0u {ao = textureSampleGrad(occlusion,smp,uv,du,dv)[(u.flags.w >> 14u) & 3u];}
     }
     if alpha < 0.001 {discard;}
     var key = 1.;
     if (u.flags.w & 8u) != 0u {
-        let nl = saturate(dot(n,normalize(vec3f(-0.74,0.95,0.64))));
+        let nl = saturate(dot(n,u.key_direction.xyz));
         key = visibility(f.local,0.00018+0.0009*(1.-nl),1.);
     }
-    let hdr = studio(n,v,base,u.emissive_metal.w,clamp(rough,0.14,1.),key) + u.emissive_metal.xyz;
+    let hdr = studio(n,v,base,metal,clamp(rough,0.14,1.),key,ao) + u.emissive_metal.xyz;
     var rgb = aces(hdr);
+    if (u.flags.w & 256u) != 0u {rgb = vec3f(dot(rgb, vec3f(0.2126, 0.7152, 0.0722)));}
     if mode == 5u {return vec4f(mix(rgb*0.55,vec3f(1.,0.24,0.025),line),alpha);}
     if u.surface.w > 0. {rgb = mix(rgb,vec3f(0.12,0.42,0.7),0.55);}
     return vec4f(mix(rgb,wire,line),alpha);

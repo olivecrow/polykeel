@@ -1098,6 +1098,8 @@ pub enum NodeOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         closed_v: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        preserve_samples: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         caps: Option<Caps>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tags_by_role: Option<RoleTags>,

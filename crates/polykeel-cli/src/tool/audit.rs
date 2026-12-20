@@ -131,3 +131,39 @@ pub(super) fn check_file(
     }
     Ok(report)
 }
+
+pub(super) fn check_asset(
+    session: &mut Session,
+    job: &Job,
+    stage: Option<&Path>,
+) -> Result<Report> {
+    let options = job
+        .params
+        .get("review")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| Failure::invalid("INVALID_REQUEST", e).at("params.review"))?
+        .unwrap_or_default();
+    let mut result = session
+        .check_asset(&options, false)
+        .map_err(|e| engine(e).at("params.review"))?;
+    let passed = result["passed"].as_bool();
+    let findings = std::mem::take(&mut result["findings"]);
+    result.as_object_mut().unwrap().remove("passed");
+    result.as_object_mut().unwrap().remove("findings");
+    let mut report = Report::new(result);
+    report.passed = passed;
+    if let Value::Array(items) = findings {
+        report.diagnostics = items;
+    }
+    if let Some(dir) = stage {
+        let full = session.check_asset(&options, true).map_err(engine)?;
+        let mut file = BufWriter::new(File::create_new(dir.join("review.json"))?);
+        serde_json::to_writer(&mut file, &full).map_err(|e| Failure::runtime("IO_ERROR", e))?;
+        file.flush()?;
+        file.get_ref().sync_all()?;
+        report.files.push(("review", "review.json".into()));
+    }
+    Ok(report)
+}

@@ -309,6 +309,30 @@ impl MeshBlas {
         self.tree.query(b, |i| tri_box(self.triangle(i)))
     }
 
+    /// Walk just the upper triangle of overlapping face bounds, without
+    /// allocating/sorting a neighbor list per source face.
+    pub fn visit_later_faces(
+        &self,
+        face: usize,
+        padding: f64,
+        mut visit: impl FnMut(usize, Triangle),
+    ) {
+        let region = expanded(tri_box(self.triangle(face)), padding);
+        self.tree.visit(
+            0.,
+            |b| overlaps(b, region).then_some(0.),
+            |j, _| {
+                if j > face {
+                    let candidate = self.triangle(j);
+                    if overlaps(region, tri_box(candidate)) {
+                        visit(j, candidate);
+                    }
+                }
+                0.
+            },
+        );
+    }
+
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max_dist: f64) -> Option<RayHit> {
         self.cast(origin, dir.try_normalize()?, max_dist)
     }
@@ -426,6 +450,41 @@ impl MeshBlas {
         {
             return false;
         }
+        !self.parity_hits(p, eps, |_| 0).is_empty()
+    }
+
+    /// Returns one incident face for each closed component containing p.
+    /// Callers filter out components they know to be open. A point touching
+    /// an unrelated component must not mask a strict interior elsewhere.
+    pub fn containing_components(
+        &self,
+        p: DVec3,
+        eps: f64,
+        label: impl Fn(usize) -> usize,
+    ) -> Vec<(usize, usize)> {
+        let mut hits = self.parity_hits(p, eps, &label);
+        if !hits.is_empty() {
+            let region = expanded(Aabb3 { min: p, max: p }, eps);
+            self.tree.visit(
+                0.,
+                |b| overlaps(b, region).then_some(0.),
+                |i, _| {
+                    if p.distance_squared(closest_on_triangle(p, self.triangle(i))) <= eps * eps {
+                        hits.retain(|&(component, _)| component != label(i));
+                    }
+                    0.
+                },
+            );
+        }
+        hits
+    }
+
+    fn parity_hits(
+        &self,
+        p: DVec3,
+        eps: f64,
+        label: impl Fn(usize) -> usize,
+    ) -> Vec<(usize, usize)> {
         let d = DVec3::new(1., 0.578219, 0.217849).normalize();
         let mut hits = Vec::new();
         self.tree.visit(
@@ -433,14 +492,17 @@ impl MeshBlas {
             |b| ray_entry(b, p, d),
             |i, limit| {
                 if let Some((t, _)) = ray_triangle(p, d, self.triangle(i)) {
-                    hits.push(t);
+                    hits.push((label(i), t, i));
                 }
                 limit
             },
         );
-        hits.sort_unstable_by(f64::total_cmp);
-        hits.dedup_by(|a, b| (*a - *b).abs() <= eps);
-        hits.len() % 2 == 1
+        hits.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        hits.dedup_by(|a, b| a.0 == b.0 && (a.1 - b.1).abs() <= eps);
+        hits.chunk_by(|a, b| a.0 == b.0)
+            .filter(|group| group.len() % 2 == 1)
+            .map(|group| (group[0].0, group[0].2))
+            .collect()
     }
 
     pub fn closest_segment(&self, a: DVec3, b: DVec3, world: DMat4) -> Option<ClosestPair> {

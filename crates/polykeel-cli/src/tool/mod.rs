@@ -12,6 +12,9 @@ pub use schema::{describe, spec};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
+/// Bump together with the SDK when its required command contract changes.
+/// Release builds can have the same Cargo version across development revisions.
+pub const SDK_REVISION: u32 = 1;
 pub const NAME: &str = "polykeel";
 pub const OPS: &[&str] = &["build", "check", "patch", "inspect", "compile"];
 
@@ -55,6 +58,49 @@ pub fn execute(job: &Job, stage: Option<&Path>) -> Result<Report> {
     result
 }
 fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Report> {
+    use polykeel_engine::asset::Input;
+    use serde::Deserialize;
+    let asset = if let Some(source) = &job.inline_asset {
+        Some(
+            Input::deserialize(source)
+                .map_err(|e| Failure::invalid("INVALID_REQUEST", e).at("inputs.asset"))?,
+        )
+    } else {
+        job.input("asset").map(|p| Input::File(p.to_owned()))
+    };
+    if let Some(asset) = asset {
+        session
+            .load_asset(asset, false, None)
+            .map_err(|e| engine(e).at("inputs.asset"))?;
+        check_cancel()?;
+        if job.op == "inspect" {
+            let stage =
+                stage.ok_or_else(|| Failure::invalid("MISSING_FIELD", "output_dir is required"))?;
+            let preview = job
+                .params
+                .get("preview")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| Failure::invalid("INVALID_REQUEST", e).at("params.preview"))?
+                .unwrap_or_default();
+            let out = session
+                .inspect_asset(preview, &job.base_dir, &stage.join("views"))
+                .map_err(engine)?;
+            let mut report = Report::new(
+                json!({"images":out.paths.len(),"captures":"views/captures.json",
+                "adapter":out.adapter,"backend":out.backend,"warnings":out.warnings}),
+            );
+            report.files.push(("cameras", "views/captures.json".into()));
+            for path in out.paths {
+                report
+                    .files
+                    .push(("inspect", relative(stage, &json!(path))?));
+            }
+            return Ok(report);
+        }
+        return audit::check_asset(session, job, stage);
+    }
     if let Some(path) = job.input("glb") {
         return audit::check_file(session, job, path, stage);
     }

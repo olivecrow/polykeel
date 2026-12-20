@@ -69,10 +69,12 @@ pub fn check_cancel() -> Result<()> {
 }
 
 pub struct Job {
+    pub base_dir: PathBuf,
     pub op: String,
     pub id: String,
     pub params: Value,
     pub preview: bool,
+    pub inline_asset: Option<Value>,
     inputs: std::collections::BTreeMap<String, PathBuf>,
     output: Option<PathBuf>,
 }
@@ -80,17 +82,27 @@ impl Job {
     pub fn input(&self, key: &str) -> Option<&Path> {
         self.inputs.get(key).map(PathBuf::as_path)
     }
-    fn from_value(op: &str, v: &Value, base: &Path) -> Result<Self> {
+    fn from_value(op: &str, mut v: Value, base: &Path) -> Result<Self> {
         let mut inputs = std::collections::BTreeMap::new();
-        for (role, value) in v["inputs"].as_object().unwrap() {
-            let path = base.join(value.as_str().unwrap());
+        let mut inline_asset = None;
+        for (role, value) in v["inputs"].as_object_mut().unwrap() {
+            if role == "asset" && value.is_object() {
+                inline_asset = Some(value.take());
+                continue;
+            }
+            let path = base.join(value.as_str().ok_or_else(|| {
+                Failure::invalid("INVALID_INPUT", "Expected a file name")
+                    .at(format!("inputs.{role}"))
+            })?);
             regular_file(&path, &format!("inputs.{role}"))?;
             inputs.insert(role.clone(), path);
         }
         Ok(Self {
+            base_dir: base.to_owned(),
             op: op.into(),
             id: v["request_id"].as_str().unwrap().into(),
-            params: v["params"].clone(),
+            inline_asset,
+            params: v["params"].take(),
             preview: v["dry_run"] == true,
             inputs,
             output: v["output_dir"].as_str().map(|p| base.join(p)),
@@ -145,7 +157,16 @@ fn read_job(source: &str) -> Result<(PathBuf, Value)> {
             "Move large data to input files",
         ));
     }
-    Ok((base, parse(&data, "request")?))
+    let mut request = parse(&data, "request")?;
+    if request["inputs"]["asset"].is_object() {
+        polykeel_engine::asset::exact_coordinates(
+            &data,
+            &["inputs", "asset"],
+            &mut request["inputs"]["asset"],
+        )
+        .map_err(|e| Failure::invalid("INVALID_INPUT", e).at("inputs.asset"))?;
+    }
+    Ok((base, request))
 }
 
 fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
@@ -162,7 +183,7 @@ fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
     if known {
         out["operation"] = json!(selected)
     }
-    let identity = json!({"tool":tool::NAME,"interface_version":1,"version":VERSION});
+    let identity = json!({"tool":tool::NAME,"interface_version":1,"version":VERSION,"sdk_revision":tool::SDK_REVISION});
     if args == ["describe", "--json"] {
         *out = identity;
         out["operations"] = json!(tool::OPS);
@@ -227,7 +248,7 @@ fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
         );
     }
     schema::validate(&request, &spec.request(), "")?;
-    let job = Job::from_value(op, &request, &base)?;
+    let job = Job::from_value(op, request, &base)?;
     ctrlc::set_handler(|| CANCEL.store(true, Ordering::Relaxed))
         .map_err(|e| Failure::runtime("CANCEL_SETUP_FAILED", e))?;
     let timer = Instant::now();
@@ -280,7 +301,7 @@ pub fn run() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let mut out = json!({"interface_version":1,"tool":tool::NAME,"version":VERSION,
+    let mut out = json!({"interface_version":1,"tool":tool::NAME,"version":VERSION,"sdk_revision":tool::SDK_REVISION,
         "request_id":null,"operation":null,"ok":false,"passed":null,"result":{},"diagnostics":[],"artifacts":[]});
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if !utf8 {

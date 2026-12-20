@@ -1,6 +1,7 @@
 //! File-only mesh interchange and versioned build publication.
 #![forbid(unsafe_code)]
 
+mod asset;
 pub mod gltf_io;
 pub mod handoff_io;
 mod indexed;
@@ -10,6 +11,7 @@ pub mod publish;
 pub mod texture_io;
 pub mod types;
 
+pub use asset::*;
 pub use gltf_io::*;
 pub use handoff_io::*;
 pub use indexed::*;
@@ -43,6 +45,12 @@ fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
 }
 
 fn relative_file(base: &Path, name: &str) -> Result<PathBuf> {
+    companion(base, name)?.ok_or_else(|| invalid(format!("missing companion file {name}")))
+}
+
+/// Missing optional material files do not make geometry unreadable. Reject
+/// paths outside the source tree even when a caller allows missing files.
+fn companion(base: &Path, name: &str) -> Result<Option<PathBuf>> {
     let path = Path::new(name);
     if path
         .components()
@@ -55,9 +63,13 @@ fn relative_file(base: &Path, name: &str) -> Result<PathBuf> {
     let root = base
         .parent()
         .ok_or_else(|| invalid("missing companion directory"))?;
-    let file = root.join(path).canonicalize().map_err(invalid)?;
+    let file = match root.join(path).canonicalize() {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(invalid(e)),
+    };
     if !file.starts_with(root) || !file.is_file() {
         return Err(invalid("invalid companion file"));
     }
-    Ok(file)
+    Ok(Some(file))
 }

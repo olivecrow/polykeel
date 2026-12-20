@@ -632,6 +632,7 @@ pub fn generate(
         Loft {
             sections,
             closed_v,
+            preserve_samples,
             caps: c,
             tags_by_role,
             ..
@@ -654,11 +655,12 @@ pub fn generate(
                 })
                 .collect::<Result<Vec<_>>>()?;
             let closed = closed_v.unwrap_or(false);
-            let mut loft = k::loft(
+            let mut loft = k::loft_with_sampling(
                 &rings,
                 true,
                 closed,
                 if closed { k::Caps::None } else { caps(*c) },
+                preserve_samples.unwrap_or(false),
             )?;
             if let Some(tags) = tags_by_role {
                 let mut table = ProvenanceTable::default();

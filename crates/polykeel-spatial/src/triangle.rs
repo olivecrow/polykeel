@@ -126,6 +126,11 @@ pub fn triangle_distance(a: Triangle, b: Triangle) -> ClosestPair {
 
 /// Midpoint of a positive-length transversal intersection, excluding tangencies.
 pub fn triangle_crossing(a: Triangle, b: Triangle, eps: f64) -> Option<DVec3> {
+    triangle_crossing_segment(a, b, eps).map(|[p, q]| p.lerp(q, 0.5))
+}
+
+/// Both endpoints of a proper crossing. A bounded joint must cover both.
+pub fn triangle_crossing_segment(a: Triangle, b: Triangle, eps: f64) -> Option<[DVec3; 2]> {
     let na = triangle_normal(a);
     let nb = triangle_normal(b);
     let axis = na.cross(nb).try_normalize()?;
@@ -151,5 +156,5 @@ pub fn triangle_crossing(a: Triangle, b: Triangle, eps: f64) -> Option<DVec3> {
     let (s, t, p) = section(a, b[0], nb)?;
     let (u, v, _) = section(b, a[0], na)?;
     let (l, h) = (s.max(u), t.min(v));
-    (h - l > eps).then(|| p + axis * ((l + h) * 0.5 - (p - a[0]).dot(axis)))
+    (h - l > eps).then(|| [l, h].map(|t| p + axis * (t - (p - a[0]).dot(axis))))
 }

@@ -29,6 +29,7 @@ pub const METHODS: [&str; 13] = [
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Load {
+    asset: Option<polykeel_engine::asset::Input>,
     mesh: Option<polykeel_engine::IndexedInput>,
     path: Option<PathBuf>,
     inline: Option<Value>,
@@ -125,6 +126,8 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             negotiate(&p, false)?;
             let mut result = json!(session.describe());
             result["protocol_version"] = json!(1);
+            result["sdk_revision"] = json!(crate::tool::SDK_REVISION);
+            result["tool"] = json!(crate::tool::NAME);
             result["macros"] = json!({
                 "box":"part size","move_to":"part translation","finish":"part width [segments=2]",
                 "bevel":"part width [segments=1]","round":"part width [segments=4]",
@@ -138,6 +141,7 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
         }
         "load" => {
             let Load {
+                asset,
                 mesh,
                 path,
                 inline,
@@ -145,6 +149,12 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
                 replace,
                 base_revision,
             } = serde_json::from_value(p)?;
+            if let Some(asset) = asset {
+                if mesh.is_some() || path.is_some() || inline.is_some() || base_dir.is_some() {
+                    return Err(Error::params("asset must be the only source"));
+                }
+                return Ok(json!(session.load_asset(asset, replace, base_revision)?));
+            }
             if let Some(input) = mesh {
                 if path.is_some() || inline.is_some() || base_dir.is_some() {
                     return Err(Error::params("mesh cannot be combined with a scene source"));
@@ -178,6 +188,17 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             result["revision"] = json!(session.revision());
             result
         }
+        "query" if session.has_asset() => {
+            if take::<String>(&mut p, "kind")?.as_deref() != Some("asset_faces") {
+                return Err(Error::params(
+                    "use query(kind=asset_faces,faces=[...]) for an asset",
+                ));
+            }
+            let ids = take::<Vec<usize>>(&mut p, "faces")?
+                .ok_or_else(|| Error::params("missing faces"))?;
+            empty(&p)?;
+            json!({"revision":session.revision(),"faces":session.asset_faces(&ids)?})
+        }
         "query" => json!(session.query(serde_json::from_value(p)?)?),
         "scatter_surface" => json!(
             session
@@ -189,8 +210,24 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
                 .sample_path(serde_json::from_value(p)?)
                 .map_err(invalid_params)?
         ),
+        "check" if session.has_asset() => {
+            let details = take::<bool>(&mut p, "details")?.unwrap_or(false);
+            let options =
+                take::<polykeel_engine::asset::Options>(&mut p, "review")?.unwrap_or_default();
+            empty(&p)?;
+            session.check_asset(&options, details)?
+        }
         "check" => json!(session.check(serde_json::from_value(p)?)?),
         "patch" => patch(session, p, dir)?,
+        "inspect" if session.has_asset() => {
+            let preview =
+                take::<polykeel_engine::asset::Preview>(&mut p, "preview")?.unwrap_or_default();
+            let out = take::<PathBuf>(&mut p, "out_dir")?
+                .ok_or_else(|| Error::params("out_dir is required"))?;
+            empty(&p)?;
+            let base = std::env::current_dir().map_err(|e| Error::params(e.to_string()))?;
+            json!(session.inspect_asset(preview, &base, &out)?)
+        }
         "inspect" => {
             let out = take::<PathBuf>(&mut p, "out_dir")?;
             let request = body(p)?;

@@ -1,5 +1,6 @@
 use crate::{
-    ExportMeshPart, ExportRequest, ImportOptions, ImportedMesh, Result, invalid,
+    ABSENT, ExportMeshPart, ExportRequest, ImportOptions, ImportedMesh, PlacementInfo, Result,
+    SourceLayout, Surface, invalid,
     texture_io::{TextureTransform, albedo},
     types::normal,
 };
@@ -406,7 +407,7 @@ pub fn import_gltf(
     orientation_scale_pivot: Option<&ImportOptions>,
 ) -> Result<ImportedMesh> {
     // gltf 1.4 assumes some malformed buffer views and accessors are unreachable.
-    let imported = std::panic::catch_unwind(|| read_scene(path))
+    let imported = std::panic::catch_unwind(|| read_scene(path, None))
         .map_err(|_| invalid("invalid glTF data"))??;
     match orientation_scale_pivot {
         Some(options) => imported.normalized(options),
@@ -414,14 +415,24 @@ pub fn import_gltf(
     }
 }
 
-fn instances(document: &gltf::Document) -> Result<Vec<(gltf::Mesh<'_>, DMat4)>> {
+struct Placement<'a> {
+    source: gltf::Mesh<'a>,
+    world: DMat4,
+    node: Option<gltf::Node<'a>>,
+}
+
+fn instances(document: &gltf::Document) -> Result<Vec<Placement<'_>>> {
     let Some(scene) = document
         .default_scene()
         .or_else(|| document.scenes().next())
     else {
         return Ok(document
             .meshes()
-            .map(|mesh| (mesh, DMat4::IDENTITY))
+            .map(|source| Placement {
+                source,
+                world: DMat4::IDENTITY,
+                node: None,
+            })
             .collect());
     };
     let mut pending: Vec<_> = scene.nodes().map(|n| (n, DMat4::IDENTITY)).collect();
@@ -441,18 +452,78 @@ fn instances(document: &gltf::Document) -> Result<Vec<(gltf::Mesh<'_>, DMat4)>> 
         pending.extend(node.children().map(|child| (child, world)));
         pending[start..].reverse();
         if let Some(mesh) = node.mesh() {
-            result.push((mesh, world));
+            result.push(Placement {
+                source: mesh,
+                world,
+                node: Some(node),
+            });
         }
     }
     Ok(result)
 }
 
-fn read_scene(path: &Path) -> Result<ImportedMesh> {
-    let (document, buffers, _) = gltf::import(path).map_err(invalid)?;
+pub(crate) fn read_scene(
+    path: &Path,
+    mut review: Option<&mut SourceLayout>,
+) -> Result<ImportedMesh> {
+    // Geometry QA doesn't decode images or follow file URIs in external GLBs.
+    let (document, buffers) = if let Some(layout) = review.as_deref_mut() {
+        layout.format = "glb";
+        layout.join_seams = true;
+        let file = gltf::Gltf::open(path).map_err(invalid)?;
+        if file
+            .document
+            .buffers()
+            .any(|b| !matches!(b.source(), gltf::buffer::Source::Bin))
+        {
+            return Err(invalid("review requires an embedded GLB buffer"));
+        }
+        let buffers = gltf::import_buffers(&file.document, None, file.blob).map_err(invalid)?;
+        (file.document, buffers)
+    } else {
+        let (doc, buf, _) = gltf::import(path).map_err(invalid)?;
+        (doc, buf)
+    };
+    let mut part_ids = BTreeSet::new();
+    let mut attributes = BTreeSet::new();
     let mut mesh = TriMesh::default();
     let mut materials = BTreeMap::new();
     let mut uv_streams = BTreeMap::<String, Vec<Option<DVec2>>>::new();
-    for (source, world) in instances(&document)? {
+    for Placement {
+        source,
+        world,
+        node,
+    } in instances(&document)?
+    {
+        let node_index = node.as_ref().map(|n| n.index());
+        let name = node
+            .as_ref()
+            .and_then(|n| n.name())
+            .or_else(|| source.name());
+        let extras: Value = node
+            .as_ref()
+            .and_then(|n| n.extras().as_ref())
+            .and_then(|v| serde_json::from_str(v.get()).ok())
+            .unwrap_or_default();
+        let mut part = extras["part_id"]
+            .as_str()
+            .or(name)
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || {
+                    node_index.map_or_else(
+                        || format!("mesh_{}", source.index()),
+                        |i| format!("node_{i}"),
+                    )
+                },
+                String::from,
+            );
+        if review.is_some() && !part_ids.insert(part.clone()) {
+            part = format!("{part}#{}", node_index.unwrap_or(source.index()));
+            while !part_ids.insert(part.clone()) {
+                part.push('#');
+            }
+        }
         let reflected = world.determinant() < 0.;
         let normal_matrix = world.inverse().transpose();
         let mut bases = HashMap::new();
@@ -491,13 +562,27 @@ fn read_scene(path: &Path) -> Result<ImportedMesh> {
             {
                 return Err(invalid("invalid glTF vertex range"));
             }
+            let mut bad = BTreeSet::new();
             let normals = reader.read_normals().map(|ns| {
-                ns.map(|n| {
-                    normal_matrix
-                        .transform_vector3(DVec3::from_array(n.map(f64::from)))
-                        .normalize()
-                })
-                .collect::<Vec<_>>()
+                ns.enumerate()
+                    .map(|(i, n)| {
+                        let source_normal = DVec3::from_array(n.map(f64::from));
+                        let world_normal = normal_matrix.transform_vector3(source_normal);
+                        if review.is_some() {
+                            if (source_normal.length() - 1.).abs() > 1e-4
+                                || !source_normal.is_finite()
+                            {
+                                bad.insert(i);
+                            }
+                            if normal_matrix == DMat4::IDENTITY && source_normal.is_finite() {
+                                return source_normal;
+                            }
+                            world_normal.normalize_or_zero()
+                        } else {
+                            world_normal.normalize()
+                        }
+                    })
+                    .collect::<Vec<_>>()
             });
             let colors = reader
                 .read_colors(0)
@@ -534,7 +619,7 @@ fn read_scene(path: &Path) -> Result<ImportedMesh> {
                 }
             }
             let mat = prim.material();
-            let slot = match extras["material_slot"]
+            let mut slot = match extras["material_slot"]
                 .as_str()
                 .or(mat.name())
                 .and_then(|s| MaterialSlotId::new(s).ok())
@@ -545,6 +630,61 @@ fn read_scene(path: &Path) -> Result<ImportedMesh> {
                         .map_or_else(|| "default".to_owned(), |i| format!("material_{i}")),
                 )?,
             };
+            let faces = triangles(prim.mode(), &indices)?;
+            let mut refs = [ABSENT; 2];
+            if let Some(layout) = review.as_deref_mut() {
+                if prim.morph_targets().next().is_some()
+                    || node.as_ref().is_some_and(|n| n.skin().is_some())
+                {
+                    return Err(invalid("use evaluated static geometry for asset review"));
+                }
+                if faces.is_empty() {
+                    return Err(invalid("empty GLB primitive"));
+                }
+                let primitive = prim.index();
+                let material = extras["material_slot"]
+                    .as_str()
+                    .or(mat.name())
+                    .map(str::to_owned);
+                if let Some(i) = mat.index() {
+                    slot = MaterialSlotId::new(format!("slot_{i}"))?;
+                }
+                layout.surfaces.push(Surface {
+                    first: mesh.indices.len(),
+                    triangles: faces.len(),
+                    part: part.clone(),
+                    group: Some(
+                        extras["group"]
+                            .as_str()
+                            .map_or_else(|| format!("primitive_{primitive}"), String::from),
+                    ),
+                    material,
+                    material_index: mat.index(),
+                    pivot: world.transform_point3(DVec3::ZERO),
+                    placement: Some(PlacementInfo {
+                        node: node_index,
+                        name: name.map(str::to_owned),
+                        mesh: source.index(),
+                        primitive,
+                        world,
+                    }),
+                });
+                for (j, semantic) in [Semantic::TexCoords(0), Semantic::Normals]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if let Some(acc) = prim.get(&semantic) {
+                        refs[j] = acc.index() as u32;
+                        if attributes.insert((j, acc.index())) {
+                            if j == 0 {
+                                layout.uv_records += acc.count();
+                            } else {
+                                layout.normal_records += acc.count();
+                            }
+                        }
+                    }
+                }
+            }
             materials.entry(slot.clone()).or_insert_with(|| {
                 let pbr = mat.pbr_metallic_roughness();
                 MaterialDef {
@@ -558,19 +698,29 @@ fn read_scene(path: &Path) -> Result<ImportedMesh> {
             if colors.is_some() && mesh.corner_colors.is_empty() {
                 mesh.corner_colors.resize(mesh.indices.len() * 3, [1.; 4]);
             }
-            for mut face in triangles(prim.mode(), &indices)? {
-                if reflected {
+            for mut face in faces {
+                if reflected && review.is_none() {
                     face.swap(1, 2);
                 }
                 let tri = face.map(|i| i + base);
                 let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
-                let flat = (b - a)
-                    .cross(c - a)
-                    .try_normalize()
-                    .ok_or_else(|| invalid("degenerate glTF face"))?;
+                let cross = (b - a).cross(c - a);
+                let flat = if review.is_some() {
+                    cross.normalize_or_zero() * if reflected { -1. } else { 1. }
+                } else {
+                    cross
+                        .try_normalize()
+                        .ok_or_else(|| invalid("degenerate glTF face"))?
+                };
                 mesh.indices.push(tri);
                 mesh.face_materials.push(slot.clone());
                 for i in face.map(|v| v as usize) {
+                    if let Some(layout) = review.as_deref_mut() {
+                        layout.corner_refs.push(refs);
+                        if bad.contains(&i) {
+                            layout.invalid_normals.push(mesh.corner_normals.len());
+                        }
+                    }
                     mesh.corner_normals
                         .push(normals.as_ref().map_or(flat, |n| n[i]));
                     if colors.is_some() || !mesh.corner_colors.is_empty() {

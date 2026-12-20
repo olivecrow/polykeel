@@ -710,6 +710,7 @@
           "required": ["op", "sections"],
           "properties": {
             "op": {"const": "loft"},
+            "preserve_samples": {"type": "boolean", "default": false},
             "closed_v": {"type": "boolean"},
             "sections": {"type": "array", "items": {"$ref": "#/$defs/LoftSection"}, "minItems": 2},
             "caps": {"type": "string", "enum": ["none", "start", "end", "both"]},

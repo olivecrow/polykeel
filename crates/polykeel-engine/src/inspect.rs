@@ -121,7 +121,7 @@ fn config(req: &InspectRequest, view: &str) -> Result<r::RenderConfig> {
         ..Default::default()
     })
 }
-fn direction(view: &str) -> Result<r::CameraDirection> {
+pub(crate) fn direction(view: &str) -> Result<r::CameraDirection> {
     use r::CameraDirection::*;
     Ok(match view {
         "front" => Front,
@@ -137,7 +137,7 @@ fn direction(view: &str) -> Result<r::CameraDirection> {
         _ => return Err(invalid(format!("unknown view {view}"))),
     })
 }
-fn render_material(m: &MaterialDef) -> r::RenderMaterial {
+pub(crate) fn render_material(m: &MaterialDef) -> r::RenderMaterial {
     let path = |slot| {
         m.textures
             .get(&slot)
@@ -146,12 +146,20 @@ fn render_material(m: &MaterialDef) -> r::RenderMaterial {
     };
     r::RenderMaterial {
         base_color: m.base_color.unwrap_or([1.; 4]).map(|v| v as f32),
-        metallic: m.metallic.unwrap_or_default() as f32,
+        metallic: m
+            .metallic
+            .unwrap_or(if m.textures.contains_key(&TextureSlot::Metallic) {
+                1.
+            } else {
+                0.
+            }) as f32,
         roughness: m.roughness.unwrap_or(0.47) as f32,
         emissive: m.emissive.unwrap_or_default().as_vec3().to_array(),
         albedo_texture: path(TextureSlot::Albedo),
         normal_texture: path(TextureSlot::Normal),
         roughness_texture: path(TextureSlot::Roughness),
+        metallic_texture: path(TextureSlot::Metallic),
+        ao_texture: path(TextureSlot::Ao),
         preview_projection: match m.preview_projection {
             None => r::PreviewProjection::None,
             Some(PreviewProjection::LocalBox) => r::PreviewProjection::LocalBox,
@@ -259,12 +267,37 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
     Ok(hits)
 }
 fn subset(t: &TriMesh, keep: impl Fn(usize) -> bool) -> Arc<TriMesh> {
-    let mut out = TriMesh {
-        positions: t.positions.clone(),
-        ..Default::default()
-    };
-    for (i, v) in t.indices.iter().enumerate().filter(|(i, _)| keep(*i)) {
-        out.indices.push(*v);
+    Arc::new(face_subset(
+        t,
+        (0..t.indices.len()).filter(|&i| keep(i)),
+        false,
+    ))
+}
+
+/// A selection uses the original position indices for overlays. A standalone
+/// material batch can compact them so its cost scales with the selected faces.
+pub(crate) fn face_subset(
+    t: &TriMesh,
+    ids: impl IntoIterator<Item = usize>,
+    compact: bool,
+) -> TriMesh {
+    let mut out = TriMesh::default();
+    if !compact {
+        out.positions.clone_from(&t.positions);
+    }
+    let mut remap = std::collections::HashMap::new();
+    for i in ids {
+        let tri = t.indices[i];
+        out.indices.push(if compact {
+            tri.map(|v| {
+                *remap.entry(v).or_insert_with(|| {
+                    out.positions.push(t.positions[v as usize]);
+                    (out.positions.len() - 1) as u32
+                })
+            })
+        } else {
+            tri
+        });
         if let Some(slot) = t.face_materials.get(i) {
             out.face_materials.push(slot.clone());
         }
@@ -296,7 +329,7 @@ fn subset(t: &TriMesh, keep: impl Fn(usize) -> bool) -> Arc<TriMesh> {
                 .extend_from_slice(&u[range.clone()]);
         }
     }
-    Arc::new(out)
+    out
 }
 fn render_scene(
     s: &Snapshot,

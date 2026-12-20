@@ -8,13 +8,13 @@ Choose [modeling operations](operations.md) by intent. Only the job names below 
 
 Start with the [short agent guide](../AGENT.md). Run `polykeel <op> --request job.json --json`. Use `-` for one UTF-8 document on stdin followed by EOF. Paths resolve from the job file or the working directory for stdin. Nested files own their paths. Inspect `polykeel describe <op> --schema --json` only when needed.
 
-Supply `inputs.scene` for scene jobs. The [file check](../examples/file-check/README.md) accepts `inputs.glb` alone or with a scene. Use a new `output_dir` for writes. Follow paths in `artifacts` relative to that directory. The complete list is in `keel_result.json`. If a process ends without a valid reply, check the manifest before retrying.
+Use [asset review](asset-review.md) for `inputs.asset` with `check` or `inspect`. This path accepts static external meshes and requires no scene. Supply `inputs.scene` for scene jobs. The [file check](../examples/file-check/README.md) accepts `inputs.glb` alone or with a scene. Use a new `output_dir` for writes. Follow paths in `artifacts` relative to that directory. The complete list is in `keel_result.json`. If a process ends without a valid reply, check the manifest before retrying.
 
 | Operation | Call details |
 | --- | --- |
 | `build` | Use `params:{}` for part, vertex and triangle counts. |
-| `check` | Omit `checks` for all declared checks. A new process evaluates the full scene. A scene alone with no checks returns `CHECK_INCOMPLETE`. With a GLB, file checks always run. Add `output_dir` to keep the full audit even on exit 3. |
-| `inspect` | Use `params:{"target":"shade","direction":"iso_fr"}` for a lamp preview. A renderer is required. |
+| `check` | Use `params.review` for `inputs.asset`. For a scene, omit `checks` for all declared checks. A new process evaluates the full scene. A scene alone with no checks returns `CHECK_INCOMPLETE`. With a GLB, file checks always run. Add `output_dir` to keep the full audit even on exit 3. |
+| `inspect` | Use `params.preview` for `inputs.asset`. Use `params:{"target":"shade","direction":"iso_fr"}` for a lamp preview. A renderer is required. |
 | `compile` | Choose `format` and `base_name`. Add `uv_handoff` with part IDs or `bake_handoff` with pair records for [file exchange](exchange.md). |
 | `patch` | Supply `inputs.patch` with a scene patch or compact edit. Reserve review edits for the native session. |
 

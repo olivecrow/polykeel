@@ -6,6 +6,23 @@ Start with `polykeel describe --json`. Check `features` for modifier support and
 
 Use meters and XYZ vectors in the sample frame (right-handed, +Y up, +Z forward). Angles below are degrees. SDK defaults below need explicit fields where the scene schema requires them.
 
+## Start with an existing asset
+
+Use `check_asset(path)` for geometry QA and `inspect_asset(path, out_dir)` for previews. For a loop use `pk.load_asset(source)`, `pk.check_asset()`, `pk.asset_faces(12)` and `pk.inspect_asset(out_dir)` on one `PolykeelSession`. See [asset review](asset-review.md) and [integration changes](asset-integration.md).
+
+## Build only the unique shape
+
+| Need | Python call |
+| --- | --- |
+| Revolve a section | `scene.lathe("foot", [(.1,0),(.08,.04)], segments=curve_segments(.1,.0002))` |
+| Sample a 2D profile or 3D sweep | `adaptive_curve(point, tolerance=pixel_tolerance(.6,45,1080))` |
+| Keep unequal authored rings | `scene.loft("rim", sections, preserve_samples=True)` with `loft_preserve_samples` |
+| Vary a local height field | `Geo.relief((.1,.2), height, tolerance=.0001).solidify(.002, offset=-1)` |
+| Repeat a detail | `scene.box("pin",.01).radial_instances(8, center=[0,0,0], radius=.1, axis="z")` |
+| Mix explicit faces with generators | `scene.poly_build("detail", vertices, faces)` |
+
+Run the [adaptive modeling example](../examples/asset-review/model.py). The [sampling notes](asset-review.md#sampling) explain units, tolerances and budgets.
+
 ## Change a part
 
 `Scene("Stand")` creates a scene. Scene and part IDs must match `[A-Za-z_][A-Za-z0-9_.-]*` (no spaces). Adding a shape with `scene.box("p", 1)` returns a `PartHandle`. These methods append to its modifier stack and return the same handle. Names in parentheses are equivalent Python calls. In a session, Edit queues changes and returns itself until commit. Compact arrays belong in patch `do`. A mixed edit can use full `ops` instead.

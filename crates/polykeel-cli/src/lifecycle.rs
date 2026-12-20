@@ -135,6 +135,17 @@ impl Supervisor {
             reply(out, &id, Err(Error::new(-32600, "invalid request")))?;
             return Ok(false);
         }
+        if method == "load"
+            && msg["params"]["asset"].is_object()
+            && let Err(e) = polykeel_engine::asset::exact_coordinates(
+                bytes,
+                &["params", "asset"],
+                &mut msg["params"]["asset"],
+            )
+        {
+            reply(out, &id, Err(Error::params(e.to_string())))?;
+            return Ok(false);
+        }
         let params = msg
             .as_object_mut()
             .unwrap()
