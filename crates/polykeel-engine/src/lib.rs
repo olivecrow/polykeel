@@ -5,7 +5,9 @@ mod cache;
 mod check;
 mod checkpoint;
 mod compile;
+mod direct;
 mod eval;
+mod indexed;
 mod inspect;
 mod modifiers;
 mod nodes;
@@ -22,6 +24,7 @@ pub use cache::{
 };
 pub use check::CheckReport;
 pub use compile::{BakeRequest, CompileRequest, CompileResult};
+pub use indexed::{IndexedInfo, IndexedInput};
 pub use inspect::InspectResult;
 pub use placement::{PathOrientation, SamplePathRequest};
 pub use polykeel_core::{PolykeelError, ReviewRevision, Revision};
@@ -62,6 +65,15 @@ fn digest(value: &impl Serialize) -> Result<ContentHash> {
     Ok(ContentHash::from_bytes(
         &serde_json::to_vec(value).map_err(invalid)?,
     ))
+}
+// A wire edit can renumber every subsequent edge while leaving the entire
+// triangle soup unchanged. Retain legacy hashes for wire-free nets.
+fn element_hash(geometry: ContentHash, edges: impl Iterator<Item = Edge>) -> Result<ContentHash> {
+    let mut wires = edges.peekable();
+    if wires.peek().is_none() {
+        return Ok(geometry);
+    }
+    digest(&(geometry, wires.collect::<Vec<_>>()))
 }
 fn name<T: Serialize>(item: T) -> String {
     json!(item).as_str().unwrap_or_default().to_owned()

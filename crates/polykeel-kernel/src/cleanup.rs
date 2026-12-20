@@ -22,13 +22,18 @@ pub struct CleanupStats {
 }
 
 fn merge_pair(m: &PolyMesh, a: &HalfEdge, b: &HalfEdge) -> PolyFace {
-    let mut merged = m.faces[a.face].clone();
+    merge_corners((&m.faces[a.face], a.corner), (&m.faces[b.face], b.corner))
+}
+
+/// Both direct dissolves and automatic cleanup splice the same oriented rings.
+/// The caller decides whether the boundary is eligible for removal.
+pub(crate) fn merge_corners(a: (&PolyFace, usize), b: (&PolyFace, usize)) -> PolyFace {
+    let mut merged = a.0.clone();
     merged.vertices.clear();
     merged.corners.clear();
-    for h in [a, b] {
-        let f = &m.faces[h.face];
+    for (f, corner) in [a, b] {
         for j in 1..f.vertices.len() {
-            let i = (h.corner + j) % f.vertices.len();
+            let i = (corner + j) % f.vertices.len();
             merged.vertices.push(f.vertices[i]);
             merged.corners.push(
                 f.corners
@@ -102,7 +107,10 @@ fn repair(g: &mut Generated, stats: &mut CleanupStats) -> Result<()> {
     }
     let (points, ids) = crate::modifiers_hard::compact_positions(
         &m.vertices,
-        m.faces.iter().flat_map(|f| f.vertices.iter().copied()),
+        m.faces
+            .iter()
+            .flat_map(|f| f.vertices.iter().copied())
+            .chain(m.loose_edges.iter().flat_map(|&(a, b)| [a, b])),
     );
     stats.removed_unused = m.vertices.len() - points.len();
     if stats.removed_unused == 0 {
@@ -113,6 +121,7 @@ fn repair(g: &mut Generated, stats: &mut CleanupStats) -> Result<()> {
         *v = ids[*v as usize];
     }
     let map = |&(a, b): &Edge| edge_key(ids[a as usize], ids[b as usize]);
+    m.loose_edges = m.loose_edges.iter().map(map).collect();
     m.hard_edges = m.hard_edges.iter().map(map).collect();
     m.uv_seams = m.uv_seams.iter().map(map).collect();
     m.edge_creases = m.edge_creases.iter().map(|(e, v)| (map(e), *v)).collect();

@@ -133,6 +133,7 @@
         },
         "where": {"$ref": "#/$defs/Where"},
         "grow": {"$ref": "#/$defs/FaceGrowth"},
+        "nearest": {"$ref": "#/$defs/Vec3"},
         "guard": {"$ref": "#/$defs/Guard"},
         "extensions": {"$ref": "#/$defs/Extensions"}
       },
@@ -209,6 +210,52 @@
       "oneOf": [
         {
           "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "island"},
+            "vertex": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "edge": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "face": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+          },
+          "oneOf": [{"required": ["vertex"]}, {"required": ["edge"]}, {"required": ["face"]}],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "indices"],
+          "properties": {
+            "kind": {"const": "indices"},
+            "indices": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "minItems": 1, "uniqueItems": true}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "vertices"],
+          "properties": {
+            "kind": {"const": "endpoints"},
+            "vertices": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "minItems": 2, "maxItems": 2, "uniqueItems": true}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "point", "radius"],
+          "properties": {
+            "kind": {"const": "near_point"},
+            "point": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "count"],
+          "properties": {"kind": {"const": "sides"}, "count": {"type": "integer", "minimum": 3, "maximum": 4294967295}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "required": ["kind", "normal", "angle_deg"],
           "properties": {
             "kind": {"const": "normal_within"},
@@ -230,7 +277,7 @@
         {
           "type": "object",
           "required": ["kind"],
-          "properties": {"kind": {"enum": ["boundary", "convex", "concave"]}},
+          "properties": {"kind": {"enum": ["boundary", "convex", "concave", "loose", "all"]}},
           "additionalProperties": false
         },
         {
@@ -273,7 +320,8 @@
           "properties": {
             "kind": {"const": "bounds"},
             "bounds": {"$ref": "#/$defs/Bounds"},
-            "mode": {"type": "string", "enum": ["inside", "intersects"]}
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "mode": {"type": "string", "enum": ["inside", "intersects", "center"]}
           },
           "additionalProperties": false
         },
@@ -2390,7 +2438,8 @@
           "type": "object",
           "required": ["op", "target"],
           "properties": {
-            "op": {"const": "delete_vertex"},
+            "op": {"enum": ["delete_vertex", "delete_edge"]},
+            "cascade": {"type": "boolean"},
             "target": {"$ref": "#/$defs/EditTarget"},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
@@ -2400,8 +2449,19 @@
           "type": "object",
           "required": ["op", "vertices"],
           "properties": {
-            "op": {"const": "connect_edge"},
+            "op": {"enum": ["add_edge", "connect_edge"]},
             "vertices": {"$ref": "#/$defs/EdgeIndices"},
+            "extensions": {"$ref": "#/$defs/Extensions"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "target", "levels"],
+          "properties": {
+            "op": {"const": "subdivide_selected"},
+            "target": {"$ref": "#/$defs/EditTarget"},
+            "levels": {"type": "integer", "minimum": 1, "maximum": 10},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
           "additionalProperties": false

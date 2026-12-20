@@ -1,7 +1,6 @@
 mod agent;
 mod cli;
 mod lifecycle;
-mod mcp;
 mod serve;
 mod tool;
 

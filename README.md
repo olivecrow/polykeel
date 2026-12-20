@@ -44,6 +44,7 @@ Use a [source build](#build-the-lamp) for the following Python recipes. Check `f
 | --- | --- |
 | [Path fence](examples/path-fence/README.md) | Sample an uneven path by distance and place shared posts. |
 | [Mesh edits](examples/mesh-edits/README.md) | Bend a strip, project a ribbon, grow a selection, bridge rings or cap a cut. |
+| [Local mesh edits](docs/local-edit.md) | Pick by island, region and properties. Add or delete elements and subdivide a single edge or face. |
 | [Tiled wall](examples/tiled-wall/README.md) | Map a 1 m repeat across 3 m and 6 m panels directly on LOD0. |
 | [World details](examples/world-details/README.md) | Shape a bracket, column and fin, scatter studs, cut a ring, clean trim and transfer corner attributes. |
 | [Final GLB check](examples/file-check/README.md) | Inspect stored geometry and test a placement budget on four bollards. |

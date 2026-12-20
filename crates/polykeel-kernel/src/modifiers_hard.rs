@@ -30,6 +30,7 @@ pub(crate) fn geometric_normals(m: &PolyMesh) -> Result<Vec<DVec3>> {
 
 fn copy_edges(m: &PolyMesh, out: &mut PolyMesh, map: impl Fn(u32) -> u32) {
     let e = |(a, b): Edge| edge_key(map(a), map(b));
+    out.loose_edges.extend(m.loose_edges.iter().copied().map(e));
     out.uv_seams.extend(m.uv_seams.iter().copied().map(e));
     out.hard_edges.extend(m.hard_edges.iter().copied().map(e));
     out.edge_creases

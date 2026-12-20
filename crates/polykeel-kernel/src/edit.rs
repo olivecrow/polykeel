@@ -1,7 +1,7 @@
+use crate::local_subdivision;
 use crate::profile_ops::inset_loop;
-use crate::subdivision::mix;
 use crate::*;
-use polykeel_mesh::{Edge, edge_key};
+use polykeel_mesh::{Edge, EdgeFlags, EditableMesh, edge_key, loop_edges};
 use std::collections::BTreeSet;
 
 pub fn poly_build(
@@ -24,89 +24,139 @@ pub fn poly_build(
     Ok(out)
 }
 
+/// Geometry-only publication of an indexed net. Stream triangles straight
+/// through. Only the modified n-gons need corner records and tessellation.
+pub fn indexed_geometry(m: &EditableMesh<'_>) -> Result<(TriMesh, Vec<Edge>)> {
+    let map = m.vertex_remap();
+    let compact = |v: u32| map.as_ref().map_or(v, |r| r[v as usize]);
+    let mut out = TriMesh {
+        positions: Vec::with_capacity(m.vertex_count()),
+        indices: Vec::with_capacity(m.triangle_count()),
+        ..Default::default()
+    };
+    out.positions
+        .extend(m.vertex_ids().map(|i| m.point(i).unwrap()));
+    for f in m.face_ids() {
+        let ids = m.face_vertices(f).unwrap();
+        if let &[a, b, c] = ids {
+            out.indices.push([a, b, c].map(compact));
+        } else {
+            let mut face = m.face(f)?;
+            let positions = polygon_points(m, &face)?;
+            face.vertices = (0..ids.len() as u32).collect();
+            let local = PolyMesh {
+                vertices: positions,
+                faces: vec![face],
+                ..Default::default()
+            };
+            let triangles = surface_trimesh(&local)?;
+            out.indices.extend(
+                triangles
+                    .indices
+                    .into_iter()
+                    .map(|t| t.map(|i| compact(ids[i as usize]))),
+            );
+        }
+    }
+    out.validate()?;
+    let edges = m
+        .loose_edges()
+        .iter()
+        .map(|(a, b)| (compact(a), compact(b)))
+        .collect();
+    Ok((out, edges))
+}
+
 #[derive(Clone, Debug)]
 pub enum MeshEdit {
     AddVertex(DVec3),
     MoveVertex { vertex: u32, position: DVec3 },
     DeleteVertex(u32),
+    DeleteVertexCascade(u32),
+    AddEdge(Edge),
+    DeleteEdge { edge: Edge, cascade: bool },
+    DeleteEdges { edges: Vec<Edge>, cascade: bool },
     SplitEdge { edge: Edge, t: f64 },
     ConnectEdge(Edge),
+    DissolveEdge(Edge),
+    CreateFace(PolyFace),
     ExtrudeFace { face: usize, distance: f64 },
     InsetFace { face: usize, width: f64 },
     DeleteFace(usize),
-}
-fn split(m: &mut PolyMesh, edge: Edge, t: f64) -> Result<()> {
-    let (a, b) = edge;
-    let adj = m.adjacency()?;
-    let hs = adj.incidence.get(&edge).ok_or(Invalid("unknown edge"))?;
-    if !(0. < t && t < 1.) {
-        return Err(Invalid("invalid split fraction"));
-    }
-    let new = m.vertices.len() as u32;
-    m.vertices
-        .push(m.vertices[a as usize].lerp(m.vertices[b as usize], t));
-    for &h in hs {
-        let e = &adj.half_edges[h];
-        let f = &mut m.faces[e.face];
-        let i = e.corner;
-        if !f.corners.is_empty() {
-            let c = mix(
-                &f.corners[i],
-                &f.corners[(i + 1) % f.corners.len()],
-                if e.vertex == a { t } else { 1. - t },
-            );
-            f.corners.insert(i + 1, c);
-        }
-        f.vertices.insert(i + 1, new);
-    }
-    split_marks(m, edge, new);
-    Ok(())
+    SubdivideEdges { edges: Vec<Edge>, levels: usize },
+    SubdivideFaces { faces: Vec<u32>, levels: usize },
 }
 
-pub(crate) fn split_marks(m: &mut PolyMesh, edge: Edge, new: u32) {
-    let (a, b) = edge;
-    let children = [edge_key(a, new), edge_key(b, new)];
-    if let Some(s) = m.edge_creases.remove(&edge) {
-        m.edge_creases.extend(children.map(|e| (e, s)));
-    }
-    for set in [&mut m.hard_edges, &mut m.uv_seams] {
-        if set.remove(&edge) {
-            set.extend(children);
-        }
-    }
+fn polygon_points(m: &EditableMesh<'_>, f: &PolyFace) -> Result<Vec<DVec3>> {
+    f.vertices
+        .iter()
+        .map(|&v| m.point(v).ok_or(Invalid("missing vertex")))
+        .collect()
 }
-fn connect(m: &mut PolyMesh, a: u32, b: u32) -> Result<()> {
+fn direction(m: &EditableMesh<'_>, f: &PolyFace) -> Result<DVec3> {
+    let points = polygon_points(m, f)?;
+    normal(&points, &(0..points.len() as u32).collect::<Vec<_>>())
+}
+
+fn connect(m: &mut EditableMesh<'_>, a: u32, b: u32) -> Result<()> {
     let mut candidate = None;
-    for (fi, f) in m.faces.iter().enumerate() {
-        let find = |id| f.vertices.iter().position(|&v| v == id);
+    if a == b || m.has_edge((a, b)) {
+        return Err(Invalid("invalid or duplicate diagonal"));
+    }
+    for &fi in m.incident_faces(a) {
+        let fv = m.face_vertices(fi).unwrap();
+        let find = |id| fv.iter().position(|&v| v == id);
         if let (Some(i), Some(j)) = (find(a), find(b)) {
-            let (i, j) = (i.min(j), i.max(j));
-            if j - i <= 1 || j - i + 1 == f.vertices.len() || candidate.is_some() {
+            if candidate.is_some() {
                 return Err(Invalid("ambiguous diagonal"));
             }
-            candidate = Some((fi, i, j));
+            candidate = Some((fi, i.min(j), i.max(j)));
         }
     }
     let (fi, i, j) = candidate.ok_or(Invalid("no shared face"))?;
-    let f = &m.faces[fi];
-    let left = subset(f, &(i..=j).collect::<Vec<_>>());
-    let right = subset(f, &(j..f.vertices.len()).chain(0..=i).collect::<Vec<_>>());
-    let n = normal(&m.vertices, &f.vertices)?;
+    let f = m.face(fi)?;
+    let left = subset(&f, &(i..=j).collect::<Vec<_>>());
+    let right = subset(&f, &(j..f.vertices.len()).chain(0..=i).collect::<Vec<_>>());
+    let n = direction(m, &f)?;
     for g in [&left, &right] {
-        if n.dot(normal(&m.vertices, &g.vertices)?) <= 0. {
+        if n.dot(direction(m, g)?) <= 0. {
             return Err(Invalid("exterior diagonal"));
         }
     }
-    m.faces[fi] = left;
-    m.faces.push(right);
-    Ok(())
+    m.add_face(right)?;
+    m.replace_face(fi, left)
 }
-fn expand(m: &mut PolyMesh, fi: usize, value: f64, inset: bool) -> Result<()> {
-    let f = m.faces.get(fi).ok_or(Invalid("unknown face"))?.clone();
-    let n = normal(&m.vertices, &f.vertices)?;
-    let path: Vec<_> = f.vertices.iter().map(|&i| m.vertices[i as usize]).collect();
+
+fn dissolve(m: &mut EditableMesh<'_>, edge: Edge) -> Result<()> {
+    let e = edge_key(edge.0, edge.1);
+    let faces = m.edge_faces(e);
+    let [a, b] = faces[..] else {
+        return Err(Invalid("dissolve requires two faces"));
+    };
+    let first = m.face(a)?;
+    let other = m.face(b)?;
+    if m.flags(e) != EdgeFlags::default()
+        || first.material_slot != other.material_slot
+        || first.face_group != other.face_group
+        || first.provenance != other.provenance
+    {
+        return Err(Invalid("cannot dissolve protected or semantic boundary"));
+    }
+    let corner = |f: &PolyFace| loop_edges(&f.vertices).position(|k| k == e).unwrap();
+    let (i, j) = (corner(&first), corner(&other));
+    if first.vertices[i] == other.vertices[j] {
+        return Err(Invalid("inconsistent dissolve winding"));
+    }
+    let merged = crate::cleanup::merge_corners((&first, i), (&other, j));
+    m.replace_face(a, merged)?;
+    m.delete_face(b)
+}
+fn expand(m: &mut EditableMesh<'_>, fi: u32, value: f64, inset: bool) -> Result<()> {
+    let f = m.face(fi)?;
+    let n = direction(m, &f)?;
+    let path: Vec<_> = polygon_points(m, &f)?;
     let count = path.len();
-    let first = m.vertices.len() as u32;
+    let first = m.next_vertex();
     if inset {
         positive(&[value])?;
         let u = unit(path[1] - path[0])?;
@@ -118,14 +168,14 @@ fn expand(m: &mut PolyMesh, fi: usize, value: f64, inset: bool) -> Result<()> {
                 DVec2::new(u.dot(q), v.dot(q))
             })
             .collect();
-        m.vertices.extend(
-            inset_loop(&uv, value)?
-                .iter()
-                .map(|p| path[0] + p.x * u + p.y * v),
-        );
+        for p in inset_loop(&uv, value)? {
+            m.add_vertex(path[0] + p.x * u + p.y * v)?;
+        }
     } else {
         positive(&[value.abs()])?;
-        m.vertices.extend(path.iter().map(|&p| p + n * value));
+        for &p in &path {
+            m.add_vertex(p + n * value)?;
+        }
     }
     for i in 0..count {
         let j = (i + 1) % count;
@@ -140,125 +190,256 @@ fn expand(m: &mut PolyMesh, fi: usize, value: f64, inset: bool) -> Result<()> {
         for c in &mut side.corners {
             c.normal = None;
         }
-        m.faces.push(side);
+        m.add_face(side)?;
     }
-    m.faces[fi].vertices = (first..first + count as u32).collect();
-    Ok(())
+    let mut cap = f;
+    cap.vertices = (first..first + count as u32).collect();
+    m.replace_face(fi, cap)
 }
 
 impl Generated {
-    /// Inset and extrude keep the cap index and append rims or side walls.
-    /// A reused cap tag must not spread to those new faces.
-    pub fn apply_edits(&mut self, edits: &[MeshEdit], cap_tag: Option<&str>) -> Result<()> {
-        let mut mesh = mesh_edit(&self.mesh, edits)?;
-        if let Some(tag) = cap_tag {
-            let caps = edits
+    /// Release the dense source once per modifier. Local operations keep raw
+    /// handles, and vertex provenance follows the same final compaction.
+    pub fn edit_control_net(
+        &mut self,
+        apply: impl FnOnce(&mut EditableMesh<'_>, &mut ProvenanceTable) -> Result<()>,
+    ) -> Result<()> {
+        let mut work = EditableMesh::from_polygons(&self.mesh)?;
+        let mesh = self.provenance.transaction(|table| {
+            apply(&mut work, table)?;
+            work.to_polygons()
+        })?;
+        if let Some(ids) = work.vertex_remap() {
+            self.vertex_provenance = self
+                .vertex_provenance
                 .iter()
-                .map(|e| match e {
-                    MeshEdit::InsetFace { face, .. } | MeshEdit::ExtrudeFace { face, .. } => {
-                        Ok(*face)
-                    }
-                    _ => Err(Invalid("cap tags require face expansion")),
+                .filter_map(|(&i, &p)| {
+                    ids.get(i as usize)
+                        .copied()
+                        .filter(|&v| v != u32::MAX)
+                        .map(|v| (v, p))
                 })
-                .collect::<Result<Vec<_>>>()?;
-            let old_count = self.faces.len();
-            for i in caps.into_iter().chain(old_count..mesh.faces.len()) {
-                let f = &mut mesh.faces[i];
-                let mut record = self
-                    .provenance
-                    .get(f.provenance)
-                    .cloned()
-                    .ok_or(Invalid("missing edit provenance"))?;
-                record.tags.retain(|t| t != tag);
-                if i < old_count {
-                    record.tags.push(tag.into());
-                }
-                f.provenance = self.provenance.intern(record)?;
-            }
+                .collect();
         }
         self.mesh = mesh;
         Ok(())
     }
+
+    pub fn apply_edits(&mut self, edits: &[MeshEdit], cap_tag: Option<&str>) -> Result<()> {
+        self.edit_control_net(|work, table| apply_tracked_edits(work, table, edits, cap_tag))
+    }
 }
 
-/// Apply a transaction to a copy. A deleted vertex keeps its index reserved
-/// until the end of the edit list.
-pub fn mesh_edit(mesh: &PolyMesh, edits: &[MeshEdit]) -> Result<PolyMesh> {
-    let mut m = mesh.clone();
-    m.adjacency()?;
-    let mut deleted = BTreeSet::new();
-    for edit in edits {
-        use MeshEdit::*;
-        if !matches!(edit, MoveVertex { .. }) {
-            editable(&m)?;
+fn annotate(
+    m: &mut EditableMesh<'_>,
+    table: &mut ProvenanceTable,
+    i: u32,
+    tag: Option<(&str, bool)>,
+    split: bool,
+) -> Result<()> {
+    let mut r = table
+        .get(m.face_info(i).ok_or(Invalid("unknown face"))?.provenance)
+        .cloned()
+        .ok_or(Invalid("missing provenance"))?;
+    if let Some((name, add)) = tag {
+        r.tags.retain(|t| t != name);
+        if add {
+            r.tags.push(name.to_owned());
         }
-        match *edit {
-            AddVertex(p) => m.vertices.push(p),
-            MoveVertex { vertex, position } => {
-                if deleted.contains(&vertex) {
-                    return Err(Invalid("vertex deleted"));
+    }
+    if split {
+        r.mapping_shape = match r.mapping_shape {
+            MappingShape::Merged | MappingShape::ManyToMany => MappingShape::ManyToMany,
+            _ => MappingShape::Split,
+        };
+    }
+    let id = table.intern(r)?;
+    m.set_provenance(i, id)
+}
+
+pub fn set_face_tag(
+    m: &mut EditableMesh<'_>,
+    table: &mut ProvenanceTable,
+    i: u32,
+    tag: &str,
+    enabled: bool,
+) -> Result<()> {
+    annotate(m, table, i, Some((tag, enabled)), false)
+}
+
+/// Tag the cap only. Split children keep their semantic parent, so guards
+/// can still distinguish the original face from a one-to-many mapping.
+pub fn apply_tracked_edits(
+    m: &mut EditableMesh<'_>,
+    table: &mut ProvenanceTable,
+    edits: &[MeshEdit],
+    cap_tag: Option<&str>,
+) -> Result<()> {
+    if cap_tag.is_some()
+        && edits
+            .iter()
+            .any(|e| !matches!(e, MeshEdit::InsetFace { .. } | MeshEdit::ExtrudeFace { .. }))
+    {
+        return Err(Invalid("cap tags require face expansion"));
+    }
+    table.transaction(|t| run_edits(m, edits, Some(t), cap_tag))
+}
+
+/// Local transaction over an indexed, possibly very large, control net. Only
+/// dirty loops are triangulated for validation. Vertex and face IDs are stable.
+pub fn apply_local_edits(m: &mut EditableMesh<'_>, edits: &[MeshEdit]) -> Result<()> {
+    run_edits(m, edits, None, None)
+}
+
+fn run_edits(
+    m: &mut EditableMesh<'_>,
+    edits: &[MeshEdit],
+    mut table: Option<&mut ProvenanceTable>,
+    cap_tag: Option<&str>,
+) -> Result<()> {
+    m.transaction(
+        |work| {
+            let face_id = |fi: usize| u32::try_from(fi).map_err(|_| Invalid("face id overflow"));
+            for edit in edits {
+                use MeshEdit::*;
+                let before = work.next_face();
+                match *edit {
+                    AddVertex(p) => {
+                        work.add_vertex(p)?;
+                    }
+                    MoveVertex { vertex, position } => work.move_vertex(vertex, position)?,
+                    DeleteVertex(v) => work.delete_vertex(v, false)?,
+                    DeleteVertexCascade(v) => work.delete_vertex(v, true)?,
+                    AddEdge(e) => work.add_edge(e)?,
+                    DeleteEdge { edge, cascade } => work.delete_edge(edge, cascade)?,
+                    DeleteEdges { ref edges, cascade } => work.delete_edges(edges, cascade)?,
+                    DeleteFace(i) => work.delete_face(face_id(i)?)?,
+                    CreateFace(ref f) => {
+                        work.add_face(f.clone())?;
+                    }
+                    SplitEdge { edge, t } => {
+                        local_subdivision::split(work, edge, t)?;
+                    }
+                    ConnectEdge((a, b)) => connect(work, a, b)?,
+                    DissolveEdge(e) => dissolve(work, e)?,
+                    ExtrudeFace { face, distance } => {
+                        expand(work, face_id(face)?, distance, false)?
+                    }
+                    InsetFace { face, width } => expand(work, face_id(face)?, width, true)?,
+                    SubdivideEdges { ref edges, levels } => {
+                        local_subdivision::subdivide_edges(work, edges, levels)?
+                    }
+                    SubdivideFaces { ref faces, levels } => {
+                        local_subdivision::subdivide_faces(work, faces, levels)?
+                    }
                 }
-                *m.vertices
-                    .get_mut(vertex as usize)
-                    .ok_or(Invalid("unknown vertex"))? = position;
-                for f in &mut m.faces {
-                    if f.vertices.contains(&vertex) {
-                        for c in &mut f.corners {
-                            c.normal = None;
+                if let Some(t) = table.as_deref_mut() {
+                    match edit {
+                        SubdivideFaces { faces, .. } => {
+                            for id in faces.iter().copied().chain(before..work.next_face()) {
+                                annotate(work, t, id, None, true)?;
+                            }
                         }
+                        InsetFace { face, .. } | ExtrudeFace { face, .. } => {
+                            if let Some(tag) = cap_tag {
+                                set_face_tag(work, t, face_id(*face)?, tag, true)?;
+                                for id in before..work.next_face() {
+                                    set_face_tag(work, t, id, tag, false)?;
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
-            DeleteVertex(v) => {
-                if v as usize >= m.vertices.len()
-                    || !deleted.insert(v)
-                    || m.faces.iter().any(|f| f.vertices.contains(&v))
-                {
-                    return Err(Invalid("referenced or missing vertex"));
-                }
-            }
-            DeleteFace(i) => {
-                if i >= m.faces.len() {
-                    return Err(Invalid("unknown face"));
-                }
-                m.faces.remove(i);
-            }
-            SplitEdge { edge: (a, b), t } => split(&mut m, edge_key(a, b), t)?,
-            ConnectEdge((a, b)) => connect(&mut m, a, b)?,
-            ExtrudeFace { face, distance } => expand(&mut m, face, distance, false)?,
-            InsetFace { face, width } => expand(&mut m, face, width, true)?,
+            Ok(())
+        },
+        validate_changes,
+    )
+}
+
+fn validate_changes(work: &EditableMesh<'_>, dirty: &[u32]) -> Result<()> {
+    let mut check = PolyMesh::default();
+    for &i in dirty {
+        if work.face_vertices(i).is_none() {
+            continue;
         }
+        let mut face = work.face(i)?;
+        if let [a, b, c] = face.vertices[..]
+            && face.corners.is_empty()
+        {
+            let points = [a, b, c].map(|v| work.point(v).unwrap());
+            let extent = polykeel_core::Aabb3::from_points(&points)
+                .unwrap()
+                .diagonal();
+            polykeel_mesh::validate_triangle(
+                points,
+                polykeel_core::Tolerance::default().at(extent),
+                i as usize,
+                0,
+            )?;
+            continue;
+        }
+        let start = check.vertices.len() as u32;
+        check.vertices.extend(polygon_points(work, &face)?);
+        face.vertices = (start..check.vertices.len() as u32).collect();
+        check.faces.push(face);
     }
-    let mut ids = vec![0; m.vertices.len()];
-    let mut i = 0;
-    let mut next = 0;
-    m.vertices.retain(|_| {
-        let keep = !deleted.contains(&(i as u32));
-        ids[i] = next;
-        next += u32::from(keep);
-        i += 1;
-        keep
-    });
-    for f in &mut m.faces {
-        for id in &mut f.vertices {
-            *id = ids[*id as usize];
-        }
+    if !check.faces.is_empty() {
+        surface_trimesh(&check)?;
     }
-    let adj = m.adjacency()?;
-    let remap = |&(a, b): &Edge| {
-        if deleted.contains(&a) || deleted.contains(&b) {
-            return None;
-        }
-        let e = edge_key(*ids.get(a as usize)?, *ids.get(b as usize)?);
-        adj.incidence.contains_key(&e).then_some(e)
-    };
-    m.uv_seams = m.uv_seams.iter().filter_map(remap).collect();
-    m.hard_edges = m.hard_edges.iter().filter_map(remap).collect();
-    m.edge_creases = m
-        .edge_creases
+    Ok(())
+}
+
+/// Dense compatibility entry point. Compact and verify the result once, at
+/// publication. Use apply_local_edits to keep the same index across requests.
+pub fn mesh_edit(mesh: &PolyMesh, edits: &[MeshEdit]) -> Result<PolyMesh> {
+    let mut work = EditableMesh::from_polygons(mesh)?;
+    // The dense API historically used Vec::remove for faces, unlike the
+    // stable handles in the resident API. Translate subsequent face ordinals
+    // here, without moving any face during the transaction.
+    let mut translated;
+    let edits = if edits
         .iter()
-        .filter_map(|(e, &s)| remap(e).map(|k| (k, s)))
-        .collect();
-    m.to_trimesh()?;
-    Ok(m)
+        .rev()
+        .skip(1)
+        .any(|e| matches!(e, MeshEdit::DeleteFace(_)))
+    {
+        translated = edits.to_vec();
+        let mut removed = BTreeSet::new();
+        for op in &mut translated {
+            let original = |mut id: usize| {
+                for &v in &removed {
+                    if v > id {
+                        break;
+                    }
+                    id = id.saturating_add(1);
+                }
+                id
+            };
+            match op {
+                MeshEdit::DeleteFace(f) => {
+                    *f = original(*f);
+                    removed.insert(*f);
+                }
+                MeshEdit::InsetFace { face, .. } | MeshEdit::ExtrudeFace { face, .. } => {
+                    *face = original(*face)
+                }
+                MeshEdit::SubdivideFaces { faces, .. } => {
+                    for f in faces {
+                        *f = u32::try_from(original(*f as usize))
+                            .map_err(|_| Invalid("face id overflow"))?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        &translated
+    } else {
+        edits
+    };
+    apply_local_edits(&mut work, edits)?;
+    let out = work.to_polygons()?;
+    out.to_trimesh()?;
+    Ok(out)
 }

@@ -1529,6 +1529,27 @@ pub enum MeshEdit {
     },
     DeleteVertex {
         target: EditTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cascade: Option<bool>,
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
+    AddEdge {
+        vertices: [u32; 2],
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
+    DeleteEdge {
+        target: EditTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cascade: Option<bool>,
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
+    SubdivideSelected {
+        target: EditTarget,
+        #[serde(deserialize_with = "wire::count")]
+        levels: u32,
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },

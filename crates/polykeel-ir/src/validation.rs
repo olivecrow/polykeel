@@ -57,17 +57,53 @@ impl SelectorAst {
         if self.grow.is_some() && self.domain != SelectorDomain::Face {
             return Err(invalid("grow requires a face selector"));
         }
+        if self.nearest.is_some()
+            && !matches!(
+                self.domain,
+                SelectorDomain::Face | SelectorDomain::Vertex | SelectorDomain::Edge
+            )
+        {
+            return Err(invalid("nearest requires a vertex, edge or face domain"));
+        }
         if let Some(ExpectedCount::Range { min, max }) =
             self.guard.as_ref().and_then(|g| g.expected_count.as_ref())
             && min > max
         {
             return Err(invalid("inverted selector count"));
         }
+        self.predicate.check_domain(self.domain)?;
         self.predicate.visit(None)
     }
 }
 
 impl SelectorExpr {
+    fn check_domain(&self, d: SelectorDomain) -> Result {
+        use SelectorDomain as D;
+        match self {
+            Self::Geometric(g) => {
+                let valid = match g {
+                    Geometric::Endpoints { .. } => d == D::Edge,
+                    Geometric::Sides { .. } => d == D::Face,
+                    Geometric::Loose {} => matches!(d, D::Vertex | D::Edge),
+                    Geometric::Island { .. }
+                    | Geometric::NearPoint { .. }
+                    | Geometric::Indices { .. } => matches!(d, D::Vertex | D::Edge | D::Face),
+                    _ => true,
+                };
+                if !valid {
+                    return Err(invalid("predicate does not apply to this element domain"));
+                }
+            }
+            Self::And(items) | Self::Or(items) => {
+                for p in items {
+                    p.check_domain(d)?;
+                }
+            }
+            Self::Not(child) => child.check_domain(d)?,
+            _ => {}
+        }
+        Ok(())
+    }
     fn visit(&self, scene: Option<&SceneDocument>) -> Result {
         match self {
             Self::Semantic(s) => {
@@ -84,6 +120,22 @@ impl SelectorExpr {
                 }
             }
             Self::Geometric(g) => match g {
+                Geometric::Island { vertex, edge, face }
+                    if [vertex, edge, face].iter().filter(|x| x.is_some()).count() != 1 =>
+                {
+                    return Err(invalid(
+                        "island requires exactly one vertex, edge or face seed",
+                    ));
+                }
+                Geometric::Endpoints { vertices: [a, b] } if a == b => {
+                    return Err(invalid("identical endpoints"));
+                }
+                Geometric::Sides { count } if *count < 3 => {
+                    return Err(invalid("a polygon requires three sides"));
+                }
+                Geometric::Bounds { bounds, .. } if bounds.min.cmpgt(bounds.max).any() => {
+                    return Err(invalid("inverted bounds"));
+                }
                 Geometric::Area { min, max }
                 | Geometric::Length { min, max }
                 | Geometric::Crease { min, max } => {
@@ -846,9 +898,11 @@ impl MeshEdit {
     pub fn target(&self) -> Option<&EditTarget> {
         use MeshEdit::*;
         match self {
-            AddVertex { .. } | ConnectEdge { .. } | CreateFace { .. } => None,
+            AddVertex { .. } | AddEdge { .. } | ConnectEdge { .. } | CreateFace { .. } => None,
             MoveVertex { target, .. }
             | DeleteVertex { target, .. }
+            | DeleteEdge { target, .. }
+            | SubdivideSelected { target, .. }
             | SplitEdge { target, .. }
             | DissolveEdge { target, .. }
             | DeleteFace { target, .. }
@@ -1002,6 +1056,11 @@ impl ModifierDef {
             MeshEdit { edits, .. } => {
                 for edit in edits {
                     match edit {
+                        crate::MeshEdit::SubdivideSelected { levels, .. }
+                            if !(1..=10).contains(levels) =>
+                        {
+                            return Err(invalid("local subdivision levels must be in 1..=10"));
+                        }
                         crate::MeshEdit::MoveVertex {
                             position,
                             translation,
@@ -1015,7 +1074,8 @@ impl ModifierDef {
                             scale: None,
                             ..
                         } => return Err(invalid("missing mesh transform")),
-                        crate::MeshEdit::ConnectEdge { vertices, .. }
+                        crate::MeshEdit::AddEdge { vertices, .. }
+                        | crate::MeshEdit::ConnectEdge { vertices, .. }
                             if vertices[0] == vertices[1] =>
                         {
                             return Err(invalid("identical edge endpoints"));

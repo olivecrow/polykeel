@@ -211,14 +211,6 @@ impl Client {
         assert!(response.get("error").is_none(), "{response}");
         response["result"].clone()
     }
-    fn tool(&mut self, name: &str, args: Value) -> Value {
-        let body = self.rpc("tools/call", json!({"name":name,"arguments":args}));
-        let text: Value =
-            serde_json::from_str(body["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(body["structuredContent"], text);
-        assert_eq!(body["isError"], false, "{body}");
-        text
-    }
     fn exited(&mut self) {
         let start = Instant::now();
         while self.child.try_wait().unwrap().is_none() {
@@ -275,42 +267,99 @@ fn raw_session() {
 }
 
 #[test]
-fn mcp_tools() {
-    let mut c = Client::new(&["mcp"]);
-    let init = c.rpc(
-        "initialize",
-        json!({"protocolVersion":"2025-06-18","capabilities":{}}),
-    );
-    assert_eq!(init["protocolVersion"], "2025-06-18");
-    c.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
-    let tools = c.rpc("tools/list", json!({}));
-    let names: Vec<_> = tools["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
+fn stdio_requires_ids_and_can_reopen_a_scene() {
+    assert_eq!(command(&["serve"], 2)["error"]["code"], -32602);
+    let mut c = Client::new(&["serve", "--stdio"]);
+    let describe = c.rpc("describe", json!({"protocol_versions":[1]}));
+    assert_eq!(describe["gpu_initialized"], false);
     assert_eq!(
-        names,
-        [
-            "describe", "load", "query", "patch", "check", "inspect", "compile", "status", "close"
-        ]
-    );
-    assert_eq!(c.tool("describe", json!({}))["gpu_initialized"], false);
-    assert_eq!(
-        c.rpc("tools/call", json!({"name":"load","arguments":{}}))["isError"],
-        true
-    );
-    assert_eq!(
-        c.tool("load", json!({"path":WALL}))["scene_id"],
+        c.rpc("load", json!({"path":WALL}))["scene_id"],
         "WindowedWall"
     );
-    assert_eq!(c.tool("status", json!({}))["revision"], 1);
-    c.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n");
-    c.tool("close", json!({"scope":"scene"}));
-    assert!(c.tool("status", json!({}))["scene_id"].is_null());
-    c.tool("load", json!({"path":WALL}));
-    c.tool("close", json!({"scope":"session"}));
+    for (request, code) in [
+        (
+            json!({"jsonrpc":"2.0","method":"close","params":{"scope":"scene"}}),
+            -32600,
+        ),
+        (json!({"jsonrpc":"2.0","id":"x","method":"unknown"}), -32601),
+    ] {
+        c.send(&format!("{request}\n"));
+        let reply = c.read();
+        assert_eq!(reply["id"], request["id"]);
+        assert_eq!(reply["error"]["code"], code);
+        assert!(reply.get("result").is_none());
+    }
+    assert_eq!(c.rpc("status", json!({}))["revision"], 1);
+    c.rpc("close", json!({"scope":"scene"}));
+    assert!(c.rpc("status", json!({}))["scene_id"].is_null());
+    c.rpc("load", json!({"path":WALL}));
+    c.rpc("close", json!({"scope":"session"}));
+    c.exited();
+}
+
+#[test]
+fn stdio_indexed_mesh_roundtrip() {
+    let tmp = Temp::new("stdio-indexed");
+    let positions = tmp.0.join("in.f64");
+    let triangles = tmp.0.join("in.u32");
+    fs::write(
+        &positions,
+        [0., 0., 0., 1., 0., 0., 1., 1., 0., 0., 1., 0.]
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    fs::write(
+        &triangles,
+        [0, 1, 2, 0, 2, 3]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let mut c = Client::new(&["serve", "--stdio"]);
+    c.rpc("describe", json!({"protocol_versions":[1]}));
+    let input =
+        json!({"mesh":{"part":"tile","positions":positions,"triangles":triangles,"prepare":true}});
+    assert_eq!(c.rpc("load", input)["revision"], 1);
+    fs::remove_file(positions).unwrap();
+    fs::remove_file(triangles).unwrap();
+    let query = json!({"kind":"select","part":"tile","selector":{
+        "domain":"face","nearest":[0.7,0.3,0],
+        "where":{"geometric":{"kind":"island","vertex":0}},
+        "guard":{"expected_count":1}
+    }});
+    let hit = &c.rpc("query", query)["selections"][0];
+    assert_eq!(hit["indices"], json!([0]));
+    let patch = json!({"request":{
+        "schema_version":1,"scene_id":"tile","operation_id":"cut","base_revision":1,
+        "ops":[{"op":"insert_modifier","part":"tile","modifier":{
+            "id":"split","kind":"mesh_edit","enabled":true,
+            "edits":[{"op":"subdivide_selected","levels":1,"target":{
+                "part":"tile","kind":"face","indices":hit["indices"],"revision":1,
+                "snapshot_hash":hit["snapshot_hash"]
+            }}]
+        }}]
+    }});
+    let result = c.rpc("patch", patch);
+    assert_eq!(result["new_revision"], 2);
+    assert_eq!(result["extensions"]["indexed"]["faces"], 5);
+    let saved = c.rpc(
+        "compile",
+        json!({"format":"buffers","out_dir":tmp.0.join("out"),"revision":2}),
+    );
+    assert_eq!(saved["triangle_count"], 6);
+    c.rpc("close", json!({"scope":"scene"}));
+    c.rpc(
+        "load",
+        json!({"mesh":{"part":"again","positions":saved["positions"],
+        "triangles":saved["triangles"],"edges":saved["edges"]}}),
+    );
+    let info = &c.rpc("query", json!({"kind":"mesh"}))["indexed"];
+    assert_eq!(info["triangles"], 6);
+    assert_eq!(info["vertices"], 7);
+    c.rpc("close", json!({"scope":"session"}));
     c.exited();
 }
 

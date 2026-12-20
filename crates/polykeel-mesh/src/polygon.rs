@@ -48,6 +48,8 @@ pub struct ExternalUvStream {
 pub struct PolyMesh {
     pub vertices: Vec<DVec3>,
     pub faces: Vec<PolyFace>,
+    /// Edges with no incident face. Surface half-edges never include wires.
+    pub loose_edges: BTreeSet<Edge>,
     pub edge_creases: BTreeMap<Edge, f64>,
     pub hard_edges: BTreeSet<Edge>,
     pub uv_seams: BTreeSet<Edge>,
@@ -84,8 +86,20 @@ fn at_face(index: usize) -> impl Fn(PolykeelError) -> PolykeelError {
     }
 }
 
+/// Twice the oriented area, evaluated relative to a local origin.
+pub fn area_vector(ids: &[u32], point: impl Fn(u32) -> DVec3) -> DVec3 {
+    let Some(&v) = ids.first() else {
+        return DVec3::ZERO;
+    };
+    let origin = point(v);
+    ids[1..]
+        .windows(2)
+        .map(|p| (point(p[0]) - origin).cross(point(p[1]) - origin))
+        .sum()
+}
+
 impl PolyFace {
-    fn check_indices(&self, vertex_count: usize) -> Result<()> {
+    pub fn check_indices(&self, vertex_count: usize) -> Result<()> {
         if self.vertices.len() < 3 || self.vertices.iter().any(|&v| v as usize >= vertex_count) {
             return Err(InvalidGeometry("invalid polygon indices"));
         }
@@ -97,11 +111,7 @@ impl PolyFace {
 
     // The area vector is twice the oriented area. Subtract a local origin for precision.
     fn area_vector(&self, points: &[DVec3]) -> Result<DVec3> {
-        let origin = points[self.vertices[0] as usize];
-        let mut sum = DVec3::ZERO;
-        for pair in self.vertices[1..].windows(2) {
-            sum += (points[pair[0] as usize] - origin).cross(points[pair[1] as usize] - origin);
-        }
+        let sum = area_vector(&self.vertices, |v| points[v as usize]);
         if !sum.is_finite() {
             return Err(PolykeelError::NonFinite);
         }
@@ -117,6 +127,21 @@ impl PolyFace {
 }
 
 impl PolyMesh {
+    /// Validate connectivity without allocating a half-edge graph.
+    pub fn check_indices(&self) -> Result<()> {
+        for (i, f) in self.faces.iter().enumerate() {
+            f.check_indices(self.vertices.len()).map_err(at_face(i))?;
+        }
+        if self
+            .loose_edges
+            .iter()
+            .any(|&(a, b)| a >= b || b as usize >= self.vertices.len())
+        {
+            return Err(InvalidGeometry("invalid loose edge"));
+        }
+        Ok(())
+    }
+
     /// Rebuild on demand, so public vertex and face edits cannot leave stale twins.
     pub fn adjacency(&self) -> Result<Adjacency> {
         let mut result = Adjacency::default();
@@ -292,6 +317,13 @@ impl PolyMesh {
                 h.update(&vertex.to_le_bytes());
             }
         }
+        if !self.loose_edges.is_empty() {
+            h.update(b"/loose_edges");
+            for &(a, b) in &self.loose_edges {
+                h.update(&a.to_le_bytes());
+                h.update(&b.to_le_bytes());
+            }
+        }
         ContentHash(h.finalize().into())
     }
 
@@ -336,6 +368,9 @@ impl PolyMesh {
     }
 
     pub fn to_trimesh(&self) -> Result<TriMesh> {
+        if !self.loose_edges.is_empty() {
+            self.check_indices()?;
+        }
         self.check_external_uvs()?;
         let mut mesh = TriMesh {
             positions: self.vertices.clone(),
@@ -372,20 +407,12 @@ impl PolyMesh {
                 .map_err(at_face(face_index))?;
             for &corners in &triangles {
                 let indices = corners.map(|j| face.vertices[j]);
-                let [a, b, c] = indices.map(|v| self.vertices[v as usize]);
-                let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
-                let area2 = (b - a).cross(c - a).length();
-                if area2 <= tolerance * longest {
-                    return Err(PolykeelError::Diagnostic {
-                        code: DiagnosticCode::InvalidGeometry,
-                        message: format!(
-                            "face {face_index}, triangle {}: degenerate triangle (minimum height {:.6e} m <= tolerance {tolerance:.6e} m, area {:.6e} m^2)",
-                            mesh.indices.len(),
-                            area2 / longest,
-                            area2 * 0.5
-                        ),
-                    });
-                }
+                validate_triangle(
+                    indices.map(|v| self.vertices[v as usize]),
+                    tolerance,
+                    face_index,
+                    mesh.indices.len(),
+                )?;
                 mesh.indices.push(indices);
                 mesh.face_provenance.push(face.provenance);
                 mesh.face_materials.push(face.material_slot.clone());
@@ -425,6 +452,32 @@ impl PolyMesh {
     }
 }
 
+/// Identical minimum-height rule for packed triangles, local edits and full
+/// polygon publication. Callers choose the extent of the geometry being checked.
+pub fn validate_triangle(
+    [a, b, c]: [DVec3; 3],
+    tolerance: f64,
+    face_index: usize,
+    triangle: usize,
+) -> Result<()> {
+    let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+    let area2 = (b - a).cross(c - a).length();
+    if !area2.is_finite() || !longest.is_finite() {
+        return Err(PolykeelError::NonFinite);
+    }
+    if area2 <= tolerance * longest {
+        return Err(PolykeelError::Diagnostic {
+            code: DiagnosticCode::InvalidGeometry,
+            message: format!(
+                "face {face_index}, triangle {triangle}: degenerate triangle (minimum height {:.6e} m <= tolerance {tolerance:.6e} m, area {:.6e} m^2)",
+                if longest > 0. { area2 / longest } else { 0. },
+                area2 * 0.5
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn triangulate(
     points: &[DVec3],
     face: &PolyFace,
@@ -457,6 +510,10 @@ fn triangulate(
     let sign = signed_area(&ring).signum();
     let side =
         |a: usize, b: usize, p: usize| sign * (ring[b] - ring[a]).perp_dot(ring[p] - ring[a]);
+    // A midpoint of an oblique edge may be a few ulps off its line. In the
+    // projection, twice the area scales by the dominant normal component.
+    // Skip flat ears and keep every boundary point on a proposed diagonal.
+    let projected = tol * normal[axis].abs();
     let mut remaining: Vec<_> = (0..ring.len()).collect();
     // Remaining indices stay sorted, so ties favor the earliest source corner.
     while remaining.len() > 3 {
@@ -465,7 +522,8 @@ fn triangulate(
         for (i, &b) in remaining.iter().enumerate() {
             let a = remaining[(i + n - 1) % n];
             let c = remaining[(i + 1) % n];
-            if side(a, b, c) <= 0. {
+            let band = projected * ring[a].distance(ring[c]);
+            if side(a, b, c) <= band {
                 continue;
             }
             if remaining.iter().any(|&p| {
@@ -474,7 +532,7 @@ fn triangulate(
                     && p != c
                     && side(a, b, p) >= 0.
                     && side(b, c, p) >= 0.
-                    && side(c, a, p) >= 0.
+                    && side(c, a, p) >= -band
             }) {
                 continue;
             }

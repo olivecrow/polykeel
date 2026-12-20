@@ -1,5 +1,7 @@
 # Reading the evidence
 
+See [Local mesh editing](../benchmarks/local_edit/README.md) for CPU measurements on indexed meshes, including a comparison with Three.js and Blender BMesh. These tests time individual edits and queries in loaded geometry. The production case study below measures entire modeling workflows.
+
 ## Desk lamp · repeatable on this source
 
 The [quick start](../README.md#build-the-lamp) uses a procedural scene included with this repository. The table below describes a local Windows x86-64 build of PolyKeel 0.1.0. Preserve the scene file and compare the same fields if you repeat it.

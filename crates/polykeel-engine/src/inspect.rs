@@ -198,8 +198,9 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
         }
         T::Feature { feature } => {
             for (id, p) in &world.parts {
-                if let Ok((domain, indices)) = selector::snapshot(
-                    &p.evaluated,
+                if let Ok((domain, indices)) = selector::indexed_snapshot(
+                    &p.selection_mesh,
+                    &p.evaluated.provenance,
                     &SnapshotElement::Feature(FeatureId::new(feature)?),
                 ) {
                     hits.push(Selection {
@@ -228,7 +229,8 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
             let (path, p) = world.resolve(&s.part, s.instance.as_ref())?;
             let mut selection = whole(&path)?;
             if let Some(e) = &s.element {
-                (selection.domain, selection.indices) = selector::snapshot(&p.evaluated, e)?;
+                (selection.domain, selection.indices) =
+                    selector::indexed_snapshot(&p.selection_mesh, &p.evaluated.provenance, e)?;
             }
             hits.push(selection);
         }
@@ -238,7 +240,11 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
             e.validate_snapshot(
                 snapshot.revision,
                 p.snapshot_hash,
-                selector::count(&p.evaluated, domain)?,
+                if domain == SelectorDomain::Edge {
+                    p.selection_mesh.edge_count()
+                } else {
+                    selector::count(&p.evaluated, domain)?
+                },
             )?;
             hits.push(Selection {
                 domain,
@@ -323,16 +329,18 @@ fn render_scene(
                     | SelectorDomain::FaceGroup
                     | SelectorDomain::Feature
             ) {
-                let mut vs = selector::vertices(m, h.domain, &h.indices)?;
+                let mut vs = selector::indexed_vertices(&p.selection_mesh, h.domain, &h.indices)?;
                 let mut faces = BTreeSet::new();
                 match h.domain {
                     SelectorDomain::Vertex => {
                         cfg.highlight_vertices.extend(vs.iter().copied().map(point))
                     }
                     SelectorDomain::Edge => {
-                        let es = selector::edges(m)?;
-                        for i in &h.indices {
-                            let (a, b) = es[*i as usize];
+                        for &i in &h.indices {
+                            let (a, b) = p
+                                .selection_mesh
+                                .edge_at(i)
+                                .ok_or_else(|| invalid("unknown edge"))?;
                             cfg.highlight_edges.push((point(a), point(b)));
                         }
                     }
@@ -347,16 +355,13 @@ fn render_scene(
                         .min(m.faces.len() as u32)
                     {
                         let prev = vs.len();
-                        let next = m
-                            .faces
+                        let next: BTreeSet<_> = vs
                             .iter()
-                            .enumerate()
-                            .filter(|(_, f)| f.vertices.iter().any(|v| vs.contains(v)))
-                            .map(|(i, _)| i)
-                            .collect::<Vec<_>>();
+                            .flat_map(|&v| p.selection_mesh.incident_faces(v).iter().copied())
+                            .collect();
                         for i in next {
-                            faces.insert(i as u32);
-                            vs.extend(&m.faces[i].vertices);
+                            faces.insert(i);
+                            vs.extend(&m.faces[i as usize].vertices);
                         }
                         if prev == vs.len() {
                             break;
@@ -404,7 +409,8 @@ fn render_scene(
                 }
                 CreaseMaskChannel::ModifierWeight => {
                     if let Some(h) = hit
-                        && let Ok(ids) = selector::vertices(m, h.domain, &h.indices)
+                        && let Ok(ids) =
+                            selector::indexed_vertices(&p.selection_mesh, h.domain, &h.indices)
                     {
                         for i in ids {
                             w[i as usize] = 1.;

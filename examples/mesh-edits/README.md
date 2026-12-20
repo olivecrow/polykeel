@@ -1,5 +1,7 @@
 # Deform and edit a mesh
 
+For adding or deleting individual elements, selecting a region on overlapping islands and subdividing one edge or face, see [Edit part of a mesh](../../docs/local-edit.md).
+
 Run from the repository root. Each entry in [recipes.py](recipes.py) returns a `Scene` builder. With no directory, the script prints build counts. Pass a new directory to save all five files.
 
 ```sh

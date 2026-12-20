@@ -67,6 +67,8 @@ pub fn describe(doc: &mut Value) {
         "uv_handoff",
         "bake_handoff",
         "stdio",
+        "indexed_mesh",
+        "subdivide_selected",
         "curve_deform",
         "project_vertices",
         "grow_faces",

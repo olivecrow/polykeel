@@ -69,6 +69,8 @@ The preview should report `would_apply: true`. The next call moves the post in a
 
 ## Reuse a session
 
+For repeated changes to a large triangle mesh, [load one mesh, select a region and edit it in place](local-edit.md). Use `load_mesh` once, `pick` and `edit_mesh` as needed, then `save_mesh` for a compact geometry snapshot.
+
 With Python 3.14 and the executable available on PATH, run the following from the same root. The SDK uses Python's standard library. In a checkout, `PolykeelSession()` looks for `target/release` then `target/debug`. Pass `exe_path` to select a specific executable. Check `pk.describe()["capabilities"]` before invoking optional session methods.
 
 ```python
@@ -95,6 +97,6 @@ Expect `18308 True`. For a raw `polykeel serve --stdio` connection, exchange one
 
 Match the reply by ID. Require protocol 1, then load a scene. Keep its revision with the next edit. On `REVISION_CONFLICT`, fetch status, reconcile the scene and prepare a new edit. Check `applied` before advancing the revision. End the owned process with `close` (scope `session`) or the SDK context manager.
 
-The optional `mcp` command is a separate adapter. Direct CLI and stdio calls require no MCP setup. A session protocol number and a scene schema number each apply only to their own data.
+Each request needs a unique string or integer ID while it is in flight. To cancel a request, send `cancel` with a new ID and the target ID in `params.request_id`. The session protocol and scene schema have independent versions.
 
 In Python, catch `PolykeelError` for handled failures. `code` is the session's numeric RPC code or the one-shot job's string code. `native_code` preserves an available engine diagnostic, e.g. `SELECTOR_GUARD_FAILED`. For a job, inspect `field` and `retryable`. A completed GLB check returns a dict even on exit 3.

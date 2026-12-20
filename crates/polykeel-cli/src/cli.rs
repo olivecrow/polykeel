@@ -77,18 +77,11 @@ enum Command {
     Serve {
         #[arg(long, required = true)]
         stdio: bool,
-        #[command(flatten)]
-        options: Server,
+        #[arg(long, default_value_t = 120)]
+        idle_timeout_secs: u64,
+        #[arg(long, default_value = "artifacts")]
+        artifact_dir: PathBuf,
     },
-    Mcp(Server),
-}
-
-#[derive(Args)]
-struct Server {
-    #[arg(long, default_value_t = 120)]
-    idle_timeout_secs: u64,
-    #[arg(long, default_value = "artifacts")]
-    artifact_dir: PathBuf,
 }
 
 #[derive(Args)]
@@ -270,10 +263,13 @@ pub fn run() -> Result<ExitCode> {
         }
         Err(e) => return Err(Error::params(e)),
     };
-    let mcp = matches!(cli.command, Command::Mcp(_));
     match cli.command {
-        Command::Serve { options, .. } | Command::Mcp(options) => {
-            lifecycle::run(mcp, options.idle_timeout_secs, options.artifact_dir)?;
+        Command::Serve {
+            idle_timeout_secs,
+            artifact_dir,
+            ..
+        } => {
+            lifecycle::run(idle_timeout_secs, artifact_dir)?;
             Ok(ExitCode::SUCCESS)
         }
         cmd => {

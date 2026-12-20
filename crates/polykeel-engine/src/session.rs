@@ -65,6 +65,8 @@ pub struct PartInfo {
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct QueryResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexed: Option<IndexedInfo>,
     pub revision: Revision,
     pub review_revision: ReviewRevision,
     pub parts: Vec<PartInfo>,
@@ -83,6 +85,7 @@ pub(crate) struct Snapshot {
 }
 #[derive(Default)]
 pub struct Session {
+    pub(crate) indexed: Option<indexed::IndexedPart>,
     pub(crate) doc: Option<Arc<SceneDocument>>,
     pub(crate) inputs: eval::Inputs,
     pub(crate) revision: Revision,
@@ -109,6 +112,8 @@ impl Session {
             schema_version: 1,
             gpu_initialized: self.renderer.is_some(),
             capabilities: vec![
+                "indexed_mesh",
+                "subdivide_selected",
                 "build",
                 "query",
                 "sample_path",
@@ -168,7 +173,11 @@ impl Session {
     }
     pub fn status(&self) -> SessionStatus {
         SessionStatus {
-            scene_id: self.doc.as_ref().map(|d| d.scene_id.clone()),
+            scene_id: self
+                .doc
+                .as_ref()
+                .map(|d| d.scene_id.clone())
+                .or_else(|| self.indexed.as_ref().map(|p| p.id.to_string())),
             revision: self.revision,
             review_revision: self.review_revision(),
             gpu_initialized: self.renderer.is_some(),
@@ -244,7 +253,8 @@ impl Session {
         replace: bool,
         base_revision: Option<Revision>,
     ) -> Result<LoadResult> {
-        if (self.doc.is_some() && (!replace || base_revision != Some(self.revision)))
+        if ((self.doc.is_some() || self.indexed.is_some())
+            && (!replace || base_revision != Some(self.revision)))
             || base_revision.is_some_and(|r| r != self.revision)
         {
             return Err(error(
@@ -285,6 +295,9 @@ impl Session {
         Ok(result)
     }
     pub fn build(&mut self) -> Result<EvalSummary> {
+        if let Some(p) = &self.indexed {
+            return Ok(p.summary());
+        }
         let mut cache = self.cache.clone();
         let (world, s) = self.inputs.build(self.document()?, &mut cache)?;
         self.cache = cache;
@@ -307,10 +320,13 @@ impl Session {
         Ok(())
     }
     pub fn query(&mut self, req: QueryRequest) -> Result<QueryResult> {
-        self.document()?;
         if req.revision.is_some_and(|r| r != self.revision) {
             return Err(error(DiagnosticCode::RevisionConflict, "stale query"));
         }
+        if let Some(p) = &self.indexed {
+            return p.query(req, self.revision);
+        }
+        self.document()?;
         let mut out = QueryResult {
             revision: self.revision,
             review_revision: self.review_revision(),
@@ -342,14 +358,19 @@ impl Session {
         {
             let s = SnapshotTarget::parse(v)?;
             let (path, p) = world.resolve(&s.part, s.instance.as_ref())?;
-            let (domain, indices) = selector::snapshot(
-                &p.evaluated,
+            let (domain, indices) = selector::indexed_snapshot(
+                &p.selection_mesh,
+                &p.evaluated.provenance,
                 s.element
                     .as_ref()
                     .ok_or_else(|| invalid("missing snapshot element"))?,
             )?;
             out.selections.push(Selection {
-                edge_stats: EdgeSelectionStats::snapshot(&p.evaluated, domain, &indices)?,
+                edge_stats: if domain == SelectorDomain::Edge {
+                    EdgeSelectionStats::measure(&p.selection_mesh, &indices, DMat4::IDENTITY)?
+                } else {
+                    None
+                },
                 part: path,
                 domain,
                 indices,

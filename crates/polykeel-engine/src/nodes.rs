@@ -231,6 +231,9 @@ fn append(out: &mut Generated, src: &Generated, t: Transform3) -> Result<()> {
         out.mesh.edge_creases.insert((a + base, b + base), w);
     }
     out.mesh
+        .loose_edges
+        .extend(src.loose_edges.iter().map(|(a, b)| (a + base, b + base)));
+    out.mesh
         .hard_edges
         .extend(src.hard_edges.iter().map(|(a, b)| (a + base, b + base)));
     out.mesh

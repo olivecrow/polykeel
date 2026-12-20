@@ -17,6 +17,8 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import struct
+import tempfile
 from types import MappingProxyType
 from uuid import uuid4
 
@@ -253,6 +255,62 @@ class PolykeelSession:
             scene_dict = scene_dict.to_dict()
         return self._load(replace, base_revision, inline=scene_dict, base_dir=base_dir)
 
+    def load_mesh(self, positions, triangles, *, edges=None, part_id="mesh", prepare=True,
+                  replace=True, base_revision=None):
+        """Open a single resident indexed net. Accept triples, contiguous
+        buffers, or paths to little-endian float64 xyz and uint32 triangles.
+        Optional loose edges are pairs of uint32 vertex indices.
+        Files may be released once this returns. No NumPy dependency.
+        """
+        def buffer(data, kind, path, width=3):
+            if isinstance(data, (str, os.PathLike)):
+                return Path(data).resolve(strict=True)
+            try:
+                view = memoryview(data)
+            except TypeError:
+                view = None
+            with path.open("wb") as output:
+                if (view is not None and view.ndim == 2 and view.shape[1] == width
+                        and hasattr(data, "astype") and hasattr(data, "dtype")):
+                    if kind == "I" and (data.dtype.kind not in "ui" or
+                                        data.size and data.dtype.str not in ("<u4", ">u4") and
+                                        (int(data.min()) < 0 or int(data.max()) >= 2**32)):
+                        raise ValueError("indices must be unsigned 32-bit integers")
+                    if kind == "d" and data.dtype.kind not in "iuf":
+                        raise ValueError("positions must contain real numbers")
+                    view = memoryview(data.astype("<" + kind, order="C", copy=False))
+                if (view is not None and view.c_contiguous
+                        and (view.format in (kind, "<" + kind) or view.ndim == 1 and view.format == "B")
+                        and (view.ndim == 1 or view.ndim == 2 and view.shape[1] == width)
+                        and struct.pack("=I", 1) == struct.pack("<I", 1)):
+                    output.write(view)
+                else:
+                    record = struct.Struct(f"<{width}{kind}")
+                    for row in data:
+                        output.write(record.pack(*row))
+            return path
+
+        with tempfile.TemporaryDirectory(prefix="polykeel-mesh-") as folder:
+            root = Path(folder).resolve()
+            mesh = dict(part=part_id, prepare=prepare,
+                        positions=buffer(positions, "d", root / "vertices.f64"),
+                        triangles=buffer(triangles, "I", root / "faces.u32"))
+            if edges is not None:
+                mesh["edges"] = buffer(edges, "I", root / "edges.u32", 2)
+            return self._load(replace, base_revision, mesh=mesh)
+
+    def save_mesh(self, out_dir):
+        """Write geometry buffers for load_mesh. Compacts IDs, triangulates
+        polygons and retains loose edges. Tags and editing history are omitted.
+        """
+        return self._rpc("compile", out_dir=Path(out_dir).resolve(), format="buffers",
+                         revision=self.revision)
+
+    def edit_mesh(self, part_id=None, *, operation_id=None):
+        """Accumulate direct edits and publish them with one commit()."""
+        return self.edit(self.scene_id, self.revision, operation_id or uuid4().hex).part(
+            _part_id(part_id if part_id is not None else self.scene_id))
+
     def build(self, revision=None):
         return self._rpc("build", **_fields(revision=revision))
 
@@ -280,6 +338,19 @@ class PolykeelSession:
                 **{k: min(s[k] for s in stats) for k in ("min_length", "suggested_max_width")},
             }
         return result
+
+    def pick(self, part_id, selector):
+        """Freeze a nonempty selection as a revision-checked edit target."""
+        part_id = _part_id(part_id)
+        result = self.select(part_id, selector)
+        rows = result["selections"]
+        if len(rows) != 1 or rows[0]["part"] != part_id:
+            raise ValueError("pick requires one nonempty selection on the owning part")
+        row = rows[0]
+        if row["domain"] not in ("vertex", "edge", "face"):
+            raise ValueError("pick requires a vertex, edge or face selector")
+        return dict(part=part_id, revision=result["revision"], snapshot_hash=row["snapshot_hash"],
+                    kind=row["domain"], indices=row["indices"])
 
     def patch(self, request=None, *, expand=False, dry_run=False, artifact_dir=None, **fields):
         params = dict(request or {}, **fields)
@@ -417,6 +488,19 @@ def _target(part, target):
     return target
 
 
+def _element(kind, value):
+    """Allow a local ID or an endpoint pair wherever the domain is known."""
+    if type(value) is int:
+        if not 0 <= value < 2**32:
+            raise ValueError("element index must be a nonnegative u32")
+        return f"{kind}:{value}"
+    if kind == "e" and isinstance(value, (tuple, list)):
+        if len(value) != 2:
+            raise ValueError("an edge needs two vertex indices")
+        return Sel.edges.between(*value).expect(1)
+    return value
+
+
 def _identifier(value, name):
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", value):
         raise ValueError(f"expected a valid {name} ID")
@@ -459,13 +543,76 @@ class _Modifiers:
 
     smooth_shading = smooth
 
-    def subdivide(self, levels=1, final_levels=None, **options):
+    def subdivide(self, levels=1, final_levels=None, *, target=None, **options):
+        """Use target= for local linear cuts. The regular modifier applies
+        Catmull-Clark with a shared topology and optional smoothing weights.
+        """
+        if target is not None:
+            if final_levels not in (None, levels) or any(k in options for k in ("mask", "selector", "strength")):
+                raise ValueError("local cuts use one target and one subdivision level")
+            return self.subdivide_selected(target, levels, **options)
         final = levels if final_levels is None else final_levels
         return self._modifier("subdivide", ["sub", self.id, levels, final], options,
                               preview_levels=levels, final_levels=final,
                               scheme="catmull_clark", boundary="preserve")
 
     sub = subdivide
+
+    def mesh_edit(self, *edits, **options):
+        if not edits:
+            raise ValueError("mesh_edit requires at least one edit")
+        operations = [dict(edit) for edit in edits]
+        for op in operations:
+            if "target" in op:
+                op["target"] = _target(self.id, op["target"])
+        return self._modifier("mesh_edit", None, options, edits=operations)
+
+    def add_vertex(self, position, **options):
+        return self.mesh_edit(dict(op="add_vertex", position=position), **options)
+
+    def move_vertex(self, target, position=None, *, translation=None, **options):
+        return self.mesh_edit(_fields(op="move_vertex", target=_element("v", target), position=position,
+                                      translation=translation), **options)
+
+    def delete_vertex(self, target, *, cascade=False, **options):
+        return self.mesh_edit(dict(op="delete_vertex", target=_element("v", target), cascade=cascade), **options)
+
+    def add_edge(self, a, b, **options):
+        return self.mesh_edit(dict(op="add_edge", vertices=[a, b]), **options)
+
+    def connect_edge(self, a, b, **options):
+        return self.mesh_edit(dict(op="connect_edge", vertices=[a, b]), **options)
+
+    def delete_edge(self, target, *, cascade=False, **options):
+        return self.mesh_edit(dict(op="delete_edge", target=_element("e", target), cascade=cascade), **options)
+
+    def dissolve_edge(self, target, **options):
+        return self.mesh_edit(dict(op="dissolve_edge", target=_element("e", target)), **options)
+
+    def split_edge(self, target, t=.5, **options):
+        return self.mesh_edit(dict(op="split_edge", target=_element("e", target), t=t), **options)
+
+    def add_face(self, vertices, tags=None, **options):
+        return self.mesh_edit(_fields(op="create_face", vertices=vertices, tags=tags), **options)
+
+    create_face = add_face
+
+    def delete_face(self, target, **options):
+        return self.mesh_edit(dict(op="delete_face", target=_element("f", target)), **options)
+
+    def tag_faces(self, target, tag, *, remove=False, **options):
+        """Mark matching faces for subsequent Sel.faces.tag(tag) queries."""
+        return self.mesh_edit(dict(op="tag", target=_element("f", target), tag=tag, remove=remove), **options)
+
+    def subdivide_selected(self, target, levels=1, **options):
+        """Split only these edges or faces. Preserve the original vertex positions."""
+        return self.mesh_edit(dict(op="subdivide_selected", target=target, levels=levels), **options)
+
+    def subdivide_edge(self, edge, levels=1, **options):
+        return self.subdivide_selected(_element("e", edge), levels, **options)
+
+    def subdivide_face(self, face, levels=1, **options):
+        return self.subdivide_selected(_element("f", face), levels, **options)
 
     def bevel(self, width, segments=1, selector=None, clamp_overlap=None, **options):
         options.update(_fields(selector=selector, clamp_overlap=clamp_overlap))
@@ -504,12 +651,12 @@ class _Modifiers:
         return self._modifier("crease", None, options, sharpness=sharpness, strength=strength)
 
     def inset_face(self, selector, width, tag=None, **options):
-        edit = _fields(op="inset_face", target=_target(self.id, selector), width=width, tag=tag)
-        return self._modifier("mesh_edit", None, options, edits=[edit])
+        edit = _fields(op="inset_face", target=_element("f", selector), width=width, tag=tag)
+        return self.mesh_edit(edit, **options)
 
     def extrude_face(self, selector, distance, tag=None, **options):
-        edit = _fields(op="extrude_face", target=_target(self.id, selector), distance=distance, tag=tag)
-        return self._modifier("mesh_edit", None, options, edits=[edit])
+        edit = _fields(op="extrude_face", target=_element("f", selector), distance=distance, tag=tag)
+        return self.mesh_edit(edit, **options)
 
     def soft_move(self, target, delta, radius, **options):
         target = _target(self.id, target)
@@ -841,8 +988,11 @@ class _Selector(dict):
             raise ValueError("apply expect() to the combined selector")
         if "space" in self and "space" in other and self["space"] != other["space"]:
             raise ValueError("conflicting selector spaces")
+        if "nearest" in self and "nearest" in other and self["nearest"] != other["nearest"]:
+            raise ValueError("use one nearest point per selection")
         return _Selector(domain=self["domain"], where={op: [self["where"], other["where"]]},
-                         **_fields(space=self.get("space", other.get("space"))))
+                         **_fields(space=self.get("space", other.get("space")),
+                                   nearest=self.get("nearest", other.get("nearest"))))
 
     def __and__(self, other):
         return self._combine("and", other)
@@ -853,6 +1003,8 @@ class _Selector(dict):
     def __invert__(self):
         if "grow" in self:
             raise ValueError("invert seeds before grow()")
+        if "nearest" in self:
+            raise ValueError("negate predicates before applying nearest()")
         return _Selector(self, where={"not": self["where"]})
 
     def grow(self, steps=None, *, max_angle_deg=None, stop_at_material=False,
@@ -869,6 +1021,10 @@ class _Selector(dict):
                                            stop_at_material=stop_at_material,
                                            stop_at_hard_edge=stop_at_hard_edge,
                                            stop_at_uv_seam=stop_at_uv_seam))
+
+    def nearest(self, point):
+        """Pick the nearest matching center in each part. Ties use the lowest ID."""
+        return _Selector(self, nearest=point)
 
     def space(self, space):
         if space not in ("local", "world"):
@@ -894,15 +1050,44 @@ class _Domain:
     def _geo(self, kind, **params):
         return _Selector(domain=self.domain, where=dict(geometric=_fields(kind=kind, **params)))
 
+    def all(self):
+        return self._geo("all")
+
     def _semantic(self, **params):
         return _Selector(domain=self.domain, where=dict(semantic=params))
 
-    def bounds(self, min, max):
-        """Select elements inside a world-space box in metres.
+    def bounds(self, min, max, mode=None):
+        """World-space box, including when .space("local") is set on a selector."""
+        return self._geo("bounds", bounds=dict(min=min, max=max), mode=mode)
 
-        Both corners are world XYZ coordinates even with .space("local").
-        """
-        return self._geo("bounds", bounds=dict(min=min, max=max))
+    def local_bounds(self, min, max, mode=None):
+        """Box in the part's own coordinates, before placement."""
+        return self._geo("bounds", bounds=dict(min=min, max=max), mode=mode, space="local")
+
+    def island(self, seed=None, *, vertex=None, edge=None, face=None):
+        """Match a vertex-connected island. The seed can be in any domain."""
+        fields = _fields(vertex=vertex, edge=edge, face=face)
+        if seed is not None:
+            if fields or not isinstance(seed, str) or not seed.startswith(("f:", "e:", "v:")):
+                raise ValueError("expected one island seed, e.g. 'f:3' or vertex=1")
+            fields[{"f": "face", "v": "vertex", "e": "edge"}[seed[0]]] = int(seed[2:])
+        if len(fields) != 1 or any(type(v) is not int or v < 0 for v in fields.values()):
+            raise ValueError("expected one nonnegative island seed")
+        return self._geo("island", **fields)
+
+    def indices(self, *indices):
+        if len(indices) == 1 and isinstance(indices[0], (list, tuple, range)):
+            indices = indices[0]
+        return self._geo("indices", indices=list(indices))
+
+    def near(self, point, radius):
+        return self._geo("near_point", point=point, radius=radius)
+
+    def nearest(self, point, radius=None):
+        """Closest center in this domain, optionally limited to a radius."""
+        if radius is None:
+            return self.all().nearest(point)
+        return self.near(point, radius).nearest(point)
 
     world_bounds = bounds
 
@@ -912,6 +1097,9 @@ class _Domain:
 
 class _Vertices(_Domain):
     domain = "vertex"
+
+    def loose(self):
+        return self._geo("loose")
 
 
 class _SurfaceDomain(_Domain):
@@ -924,6 +1112,9 @@ class _SurfaceDomain(_Domain):
 
 class _Faces(_SurfaceDomain):
     domain = "face"
+
+    def sides(self, count):
+        return self._geo("sides", count=count)
 
     def top(self):
         return self._geo("top")
@@ -951,6 +1142,12 @@ class _Faces(_SurfaceDomain):
 
 class _Edges(_SurfaceDomain):
     domain = "edge"
+
+    def between(self, a, b):
+        return self._geo("endpoints", vertices=[a, b])
+
+    def loose(self):
+        return self._geo("loose")
 
     def sharp(self, min_angle=35.0):
         return self._geo("sharp", min_angle_deg=min_angle)

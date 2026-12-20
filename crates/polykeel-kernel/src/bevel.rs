@@ -458,6 +458,34 @@ pub fn bevel(
             .map(|(e, s)| (key(e), s))
             .collect();
     }
+    // The bevel can replace one source corner by several vertices. A wire
+    // attached to a replaced corner has no unique successor.
+    if !m.loose_edges.is_empty() {
+        let mut remap = BTreeMap::new();
+        for &(a, b) in &m.loose_edges {
+            for v in [a, b] {
+                if !local[v as usize].is_empty() {
+                    return Err(Invalid("detach wires from the surface before bevel"));
+                }
+                remap.entry(v).or_insert_with(|| {
+                    let next = out.vertices.len() as u32;
+                    out.vertices.push(m.vertices[v as usize]);
+                    next
+                });
+            }
+            let key = edge_key(remap[&a], remap[&b]);
+            out.loose_edges.insert(key);
+            if m.hard_edges.contains(&(a, b)) {
+                out.hard_edges.insert(key);
+            }
+            if m.uv_seams.contains(&(a, b)) {
+                out.uv_seams.insert(key);
+            }
+            if let Some(&weight) = m.edge_creases.get(&(a, b)) {
+                out.edge_creases.insert(key, weight);
+            }
+        }
+    }
     if !out
         .to_trimesh()?
         .check_manifold_stats()?

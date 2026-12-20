@@ -3,6 +3,7 @@
 
 pub mod gltf_io;
 pub mod handoff_io;
+mod indexed;
 pub mod inventory;
 pub mod obj_io;
 pub mod publish;
@@ -11,8 +12,9 @@ pub mod types;
 
 pub use gltf_io::*;
 pub use handoff_io::*;
+pub use indexed::*;
 pub use obj_io::*;
-pub use publish::compile_and_publish;
+pub use publish::{compile_and_publish, compile_with_losses};
 pub use texture_io::*;
 pub use types::*;
 

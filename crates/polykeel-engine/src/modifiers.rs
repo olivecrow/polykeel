@@ -1,8 +1,8 @@
 use super::*;
 use SelectorDomain as Domain;
 use k::Generated;
-use polykeel_mesh::PolyFace;
-use selector::{Context, edges, vertices};
+use polykeel_mesh::EditableMesh;
+use selector::{Context, vertices};
 fn fall_curve(c: FalloffCurve) -> k::Falloff {
     match c {
         FalloffCurve::Linear => k::Falloff::Linear,
@@ -106,7 +106,13 @@ fn protected(m: &PolyMesh, flags: &[Preserve]) -> Result<k::VertexSet> {
             out.extend([a, b]);
         }
     }
-    if flags.contains(&Preserve::Boundary) || flags.contains(&Preserve::FaceGroups) {
+    if flags.contains(&Preserve::Boundary) && !flags.contains(&Preserve::FaceGroups) {
+        let view = EditableMesh::from_polygons(m)?;
+        for id in view.boundary_candidates() {
+            let (a, b) = view.edge_at(id).unwrap();
+            out.extend([a, b]);
+        }
+    } else if flags.contains(&Preserve::FaceGroups) {
         let adj = m.adjacency()?;
         for (&(a, b), hs) in &adj.incidence {
             let group = |h: usize| &m.faces[adj.half_edges[h].face].face_group;
@@ -404,169 +410,15 @@ impl Stack<'_> {
             }
             EditTarget::Element(e) if &e.part == self.id && e.instance.is_none() => {
                 let d = selector::domain(e.kind);
-                let hash = k::surface_trimesh(m)?.geometry_hash()?;
+                let hash = element_hash(
+                    k::surface_trimesh(m)?.geometry_hash()?,
+                    m.loose_edges.iter().copied(),
+                )?;
                 e.validate_snapshot(self.revision, hash, selector::count(m, d)?)?;
                 Ok((d, e.indices.clone()))
             }
             _ => Err(invalid("edit target must address this part")),
         }
-    }
-    fn edit(&self, m: &mut Generated, e: &MeshEdit) -> Result<()> {
-        use MeshEdit::*;
-        let ids = |t: &EditTarget, d: Domain| -> Result<Vec<u32>> {
-            let (kind, mut ids) = self.target(m, t)?;
-            if kind != d || ids.is_empty() {
-                return Err(invalid("wrong or empty edit domain"));
-            }
-            ids.sort_unstable_by(|x, y| y.cmp(x));
-            Ok(ids)
-        };
-        let edits: Vec<_> = match e {
-            AddVertex { position, .. } => vec![k::MeshEdit::AddVertex(*position)],
-            MoveVertex {
-                target,
-                position,
-                translation,
-                ..
-            } => ids(target, Domain::Vertex)?
-                .into_iter()
-                .map(|vertex| k::MeshEdit::MoveVertex {
-                    vertex,
-                    position: position
-                        .unwrap_or(m.vertices[vertex as usize] + translation.unwrap_or_default()),
-                })
-                .collect(),
-            DeleteVertex { target, .. } => ids(target, Domain::Vertex)?
-                .into_iter()
-                .map(k::MeshEdit::DeleteVertex)
-                .collect(),
-            ConnectEdge {
-                vertices: [a, b], ..
-            } => vec![k::MeshEdit::ConnectEdge((*a, *b))],
-            SplitEdge { target, t, .. } => {
-                let es = edges(m)?;
-                ids(target, Domain::Edge)?
-                    .into_iter()
-                    .map(|i| k::MeshEdit::SplitEdge {
-                        edge: es[i as usize],
-                        t: t.unwrap_or(0.5),
-                    })
-                    .collect()
-            }
-            InsetFace { target, width, .. } => ids(target, Domain::Face)?
-                .into_iter()
-                .map(|i| k::MeshEdit::InsetFace {
-                    face: i as usize,
-                    width: *width,
-                })
-                .collect(),
-            ExtrudeFace {
-                target, distance, ..
-            } => ids(target, Domain::Face)?
-                .into_iter()
-                .map(|i| k::MeshEdit::ExtrudeFace {
-                    face: i as usize,
-                    distance: *distance,
-                })
-                .collect(),
-            DeleteFace { target, .. } => ids(target, Domain::Face)?
-                .into_iter()
-                .map(|i| k::MeshEdit::DeleteFace(i as usize))
-                .collect(),
-            CreateFace { vertices, tags, .. } => {
-                if vertices.len() < 3 || vertices.iter().any(|&i| i as usize >= m.vertices.len()) {
-                    return Err(invalid("invalid face vertices"));
-                }
-                let provenance = m.provenance.intern(nodes::record(
-                    "mesh_edit",
-                    tags.clone().unwrap_or_default(),
-                )?)?;
-                m.mesh.faces.push(PolyFace {
-                    vertices: vertices.clone(),
-                    corners: vec![],
-                    material_slot: self
-                        .part
-                        .material
-                        .clone()
-                        .unwrap_or(MaterialSlotId::new("default")?),
-                    face_group: None,
-                    provenance,
-                });
-                return Ok(());
-            }
-            DissolveEdge { target, .. } => {
-                let es = edges(m)?;
-                for i in ids(target, Domain::Edge)? {
-                    k::dissolve_edge(m, es[i as usize])?;
-                }
-                return Ok(());
-            }
-            Transform {
-                target,
-                translation,
-                rotation_xyzw,
-                scale,
-                pivot,
-                space,
-                ..
-            } => {
-                let (kind, ids) = self.target(m, target)?;
-                let mat = if *space == Some(Space::World) {
-                    self.part.transform.matrix()?
-                } else {
-                    DMat4::IDENTITY
-                };
-                let pivot = pivot.unwrap_or_default();
-                vertices(m, kind, &ids)?
-                    .into_iter()
-                    .map(|vertex| {
-                        let v = mat.transform_point3(m.vertices[vertex as usize]);
-                        let v = pivot
-                            + rotation_xyzw.unwrap_or(DQuat::IDENTITY)
-                                * (scale.unwrap_or(DVec3::ONE) * (v - pivot))
-                            + translation.unwrap_or_default();
-                        k::MeshEdit::MoveVertex {
-                            vertex,
-                            position: mat.inverse().transform_point3(v),
-                        }
-                    })
-                    .collect()
-            }
-            Tag {
-                target,
-                tag,
-                remove,
-                ..
-            } => {
-                let (kind, ids) = self.target(m, target)?;
-                let selected = vertices(m, kind, &ids)?;
-                for (i, f) in m.mesh.faces.iter_mut().enumerate() {
-                    if if matches!(kind, Domain::Face | Domain::FaceGroup) {
-                        !ids.contains(&(i as u32))
-                    } else {
-                        !f.vertices.iter().any(|v| selected.contains(v))
-                    } {
-                        continue;
-                    }
-                    let mut r = m
-                        .provenance
-                        .get(f.provenance)
-                        .cloned()
-                        .ok_or_else(|| invalid("missing provenance"))?;
-                    r.tags.retain(|t| t != tag);
-                    if !remove.unwrap_or(false) {
-                        r.tags.push(tag.clone());
-                    }
-                    f.provenance = m.provenance.intern(r)?;
-                }
-                return Ok(());
-            }
-        };
-        let tag = match e {
-            ExtrudeFace { tag, .. } | InsetFace { tag, .. } => tag.as_deref(),
-            _ => None,
-        };
-        m.apply_edits(&edits, tag)
     }
     pub fn apply(
         &self,
@@ -580,19 +432,25 @@ impl Stack<'_> {
             .map(|s| self.select(m, s).map(|ids| (s.domain, ids)))
             .transpose()?;
         let selected_edges = || -> Result<BTreeSet<Edge>> {
-            let es = edges(m)?;
-            if let Some((d, ids)) = &selection {
-                if *d == Domain::Edge {
-                    return Ok(ids.iter().map(|i| es[*i as usize]).collect());
-                }
-                let vs = vertices(m, *d, ids)?;
-                Ok(es
-                    .into_iter()
-                    .filter(|(a, b)| vs.contains(a) && vs.contains(b))
-                    .collect())
-            } else {
-                Ok(es.into_iter().collect())
+            let view = EditableMesh::from_polygons(m)?;
+            if let Some((Domain::Edge, ids)) = &selection {
+                return ids
+                    .iter()
+                    .map(|&i| view.edge_at(i).ok_or_else(|| invalid("unknown edge")))
+                    .collect();
             }
+            let filter = selection
+                .as_ref()
+                .map(|(d, ids)| vertices(m, *d, ids))
+                .transpose()?;
+            Ok((0..view.edge_count() as u32)
+                .filter_map(|i| view.edge_at(i))
+                .filter(|(a, b)| {
+                    filter
+                        .as_ref()
+                        .is_none_or(|vs| vs.contains(a) && vs.contains(b))
+                })
+                .collect())
         };
         let locks = |p: &Option<Vec<Preserve>>| -> Result<k::VertexSet> {
             let mut v = protected(m, p.as_deref().unwrap_or_default())?;
@@ -1057,9 +915,21 @@ impl Stack<'_> {
                 )?;
             }
             M::MeshEdit { edits, .. } => {
-                for e in edits {
-                    self.edit(m, e)?;
-                }
+                let lowering = direct::Direct {
+                    part: self.id,
+                    node: &self.part.geometry,
+                    tags: &self.part.tags,
+                    material: self.part.material.as_ref(),
+                    transform: self.part.transform,
+                    revision: self.revision,
+                    snapshot: None,
+                };
+                m.edit_control_net(|work, table| {
+                    for e in edits {
+                        lowering.apply(work, table, e)?;
+                    }
+                    Ok(())
+                })?;
             }
             M::SoftMove {
                 target,

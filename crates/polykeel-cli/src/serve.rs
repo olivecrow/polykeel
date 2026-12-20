@@ -1,4 +1,4 @@
-//! Session operations shared by the CLI, Raw v1 and MCP.
+//! Session operations shared by one-shot commands and the stdio protocol.
 use crate::{Error, Result};
 use polykeel_core::{DiagnosticCode, PolykeelError, Revision};
 use polykeel_engine::{CompileRequest, Session};
@@ -29,6 +29,7 @@ pub const METHODS: [&str; 13] = [
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Load {
+    mesh: Option<polykeel_engine::IndexedInput>,
     path: Option<PathBuf>,
     inline: Option<Value>,
     base_dir: Option<PathBuf>,
@@ -137,12 +138,23 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
         }
         "load" => {
             let Load {
+                mesh,
                 path,
                 inline,
                 base_dir,
                 replace,
                 base_revision,
             } = serde_json::from_value(p)?;
+            if let Some(input) = mesh {
+                if path.is_some() || inline.is_some() || base_dir.is_some() {
+                    return Err(Error::params("mesh cannot be combined with a scene source"));
+                }
+                return Ok(json!(session.load_indexed(
+                    input,
+                    replace,
+                    base_revision
+                )?));
+            }
             let loaded = match (path, inline) {
                 (Some(path), None) if base_dir.is_none() => {
                     session.load_path(&path, replace, base_revision)?
@@ -207,6 +219,13 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             }
             if p.get("output_dir").is_none() {
                 return Err(Error::params("out_dir is required"));
+            }
+            if p["format"] == "buffers" {
+                let out = take::<PathBuf>(&mut p, "output_dir")?
+                    .ok_or_else(|| Error::params("out_dir is required"))?;
+                p.as_object_mut().unwrap().remove("format");
+                empty(&p)?;
+                return Ok(json!(session.save_indexed(&out)?));
             }
             let req: CompileRequest = serde_json::from_value(p)?;
             json!(session.compile(req)?)
@@ -295,6 +314,21 @@ fn patch(session: &mut Session, mut p: Value, dir: &Path) -> Result<Value> {
     }
     if req.base_revision != session.revision() {
         return Err(conflict("stale patch revision"));
+    }
+    if session.is_indexed() {
+        let report = session.preview_indexed(&req)?;
+        if !dry {
+            return Ok(json!(req));
+        }
+        let mut result = json!(report);
+        result["new_revision"] = json!(session.revision());
+        result["applied"] = json!(false);
+        result["would_apply"] = json!(true);
+        result["dry_run"] = json!(true);
+        if expand {
+            result["expanded"] = json!(req);
+        }
+        return Ok(result);
     }
     req.validate_references(session.document()?)?;
     if !dry {

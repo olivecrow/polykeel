@@ -23,6 +23,8 @@ Use meters and XYZ vectors in the sample frame (right-handed, +Y up, +Z forward)
 
 ## Deform geometry and edit topology
 
+[Pick and edit a region](local-edit.md) using an island seed, a box and properties such as area or normal. For a linear cut, use `part.subdivide_edge((a, b))`, `part.subdivide_face(2)` or `part.subdivide_selected(selector)`. These append a `mesh_edit` step. For repeated changes on a large mesh, keep the indexes in one `pk.load_mesh` session.
+
 Use these on a part handle or an Edit with a selected part. Optional stack metadata is limited to `id`, `enabled` and `extensions`. They return the same handle or Edit and append scene modifiers or full patch `insert_modifier` operations. Part methods here edit the base stack. If a variant replaces `modifiers`, edit that list or omit it to inherit the stack. The face selector also works in `pk.select` and material overrides. See [five runnable recipes, scene files and failure patches](../examples/mesh-edits/README.md).
 
 | Intent | Python | Scene field |

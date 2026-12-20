@@ -360,6 +360,11 @@ impl Session {
         if req.schema_version != 1 || req.operation_id.is_empty() || req.ops.is_empty() {
             return Err(invalid("invalid patch envelope"));
         }
+        if self.indexed.is_some() {
+            let result = self.patch_indexed(&req, hash)?;
+            self.ops.insert(req.operation_id, (hash, result.clone()));
+            return Ok(result);
+        }
         req.validate_references(self.document()?)?;
         self.ensure()?;
         let before = self.snapshot()?;

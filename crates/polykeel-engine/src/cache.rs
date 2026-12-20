@@ -75,6 +75,7 @@ pub struct EvaluatedPart {
     pub node: NodeId,
     pub control: Arc<k::Generated>,
     pub evaluated: Arc<k::Generated>,
+    pub(crate) selection_mesh: Arc<polykeel_mesh::EditableMesh<'static>>,
     pub control_surface: Arc<TriMesh>,
     pub mesh: Arc<TriMesh>,
     pub geometry_hash: ContentHash,

@@ -128,8 +128,70 @@ fn export(world: &WorldAssembly, p: &EvaluatedPart) -> Result<io::ExportMeshPart
         lod_suffix: None,
     })
 }
+#[derive(Default)]
+struct PreparedExport {
+    parts: Vec<io::ExportMeshPart>,
+    cameras: Vec<CameraMeta>,
+    report: CheckReport,
+    skipped_checks: Vec<(String, String)>,
+    uv_handoff: Vec<UvHandoffExport>,
+    bake_handoff: Option<BakeHandoff>,
+    losses: Vec<String>,
+}
+fn wire_loss(part: &str, n: usize) -> Option<String> {
+    (n != 0).then(|| format!("{part} omitted {n} loose edges from surface export"))
+}
 impl Session {
+    fn compile_indexed(
+        &self,
+        req: CompileRequest,
+        p: &indexed::IndexedPart,
+    ) -> Result<CompileResult> {
+        if req.validate.as_ref().is_some_and(|v| v.checks.is_some())
+            || !req.uv_handoff.is_empty()
+            || !req.bake_handoff.is_empty()
+        {
+            return Err(invalid(
+                "named checks and handoffs require a scene document",
+            ));
+        }
+        let (mesh, edges) = k::indexed_geometry(&p.mesh)?;
+        let part = io::ExportMeshPart {
+            part_id: p.id.clone(),
+            node_id: p.node.clone(),
+            name: p.id.to_string(),
+            geometry_hash: mesh.geometry_hash()?,
+            topology_hash: mesh.topology_hash(),
+            mesh,
+            transform: Transform3::default(),
+            material_name: "default".to_owned(),
+            material: MaterialDef::default(),
+            materials: BTreeMap::new(),
+            tags: vec![],
+            anchors: BTreeMap::new(),
+            supports: vec![],
+            supported_parts: vec![],
+            detail_tier: DetailTier::Detailed,
+            variant: Variant::Default,
+            uv_binding_status: UvBindingStatus::None,
+            authored_uv_channels: vec![],
+            lod_suffix: None,
+        };
+        self.publish(
+            req,
+            p.id.to_string(),
+            p.snapshot,
+            PreparedExport {
+                parts: vec![part],
+                losses: wire_loss(p.id.as_str(), edges.len()).into_iter().collect(),
+                ..Default::default()
+            },
+        )
+    }
     pub fn compile(&mut self, req: CompileRequest) -> Result<CompileResult> {
+        if let Some(p) = &self.indexed {
+            return self.compile_indexed(req, p);
+        }
         self.build()?;
         let doc = self.document()?;
         let world = self.world()?;
@@ -219,28 +281,67 @@ impl Session {
             .filter(|id| !report.checks_run.contains(id))
             .map(|id| (id.clone(), "outside requested validation".into()))
             .collect();
-        let output = io::compile_and_publish(&io::ExportRequest {
-            scene_id: doc.scene_id.clone(),
-            revision: self.revision,
-            input_hash: doc.canonical_hash(),
-            preset: req.preset,
-            format: req.format,
-            axis_conversion: req.axis_conversion,
-            pivot: req.pivot,
-            pivot_anchor_pos: req.pivot_anchor_pos,
-            embed_textures: req.embed_textures,
-            output_dir: req.output_dir,
-            base_name: if req.base_name.is_empty() {
-                doc.scene_id.clone()
-            } else {
-                req.base_name
+        let losses = world
+            .parts
+            .iter()
+            .filter_map(|(id, p)| wire_loss(id, p.evaluated.loose_edges.len()))
+            .collect();
+        self.publish(
+            req,
+            doc.scene_id.clone(),
+            doc.canonical_hash(),
+            PreparedExport {
+                parts,
+                cameras,
+                report,
+                skipped_checks,
+                uv_handoff,
+                bake_handoff,
+                losses,
             },
+        )
+    }
+    fn publish(
+        &self,
+        req: CompileRequest,
+        scene_id: String,
+        input_hash: ContentHash,
+        data: PreparedExport,
+    ) -> Result<CompileResult> {
+        let PreparedExport {
             parts,
-            diagnostics: report.diagnostics,
-            checks_run: report.checks_run,
-            skipped_checks,
             cameras,
-        })?;
+            report,
+            skipped_checks,
+            uv_handoff,
+            bake_handoff,
+            losses,
+        } = data;
+        let output = io::compile_with_losses(
+            &io::ExportRequest {
+                scene_id: scene_id.clone(),
+                revision: self.revision,
+                input_hash,
+                preset: req.preset,
+                format: req.format,
+                axis_conversion: req.axis_conversion,
+                pivot: req.pivot,
+                pivot_anchor_pos: req.pivot_anchor_pos,
+                embed_textures: req.embed_textures,
+                output_dir: req.output_dir,
+                base_name: if req.base_name.is_empty() {
+                    scene_id
+                } else {
+                    req.base_name
+                },
+                parts,
+                diagnostics: report.diagnostics,
+                checks_run: report.checks_run,
+                skipped_checks,
+                cameras,
+            },
+            losses,
+        )?;
         Ok(CompileResult {
             job_id: output.job_id,
             revision: self.revision,

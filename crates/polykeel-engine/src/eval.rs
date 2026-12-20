@@ -699,16 +699,18 @@ impl Build<'_> {
             } else {
                 UvBindingStatus::Attached
             };
+            let snapshot_hash = element_hash(geometry_hash, g.loose_edges.iter().copied())?;
             EvaluatedPart {
                 node: p.geometry.clone(),
                 control,
+                selection_mesh: Arc::new(polykeel_mesh::EditableMesh::from_shared(g.clone())?),
                 evaluated: g,
                 control_hash: control_surface.geometry_hash()?,
                 control_surface,
                 mesh,
                 geometry_hash,
                 topology_hash,
-                snapshot_hash: geometry_hash,
+                snapshot_hash,
                 material: MaterialDef::default(),
                 materials: BTreeMap::new(),
                 placed,

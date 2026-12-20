@@ -304,6 +304,14 @@ fn metadata(req: &ExportRequest, geometry: &str) -> Result<AssetMeta> {
 }
 
 pub fn compile_and_publish(req: &ExportRequest) -> Result<ExportBundleResult> {
+    compile_with_losses(req, vec![])
+}
+
+/// Carry control-net losses through to both the report and the caller.
+pub fn compile_with_losses(
+    req: &ExportRequest,
+    mut losses: Vec<String>,
+) -> Result<ExportBundleResult> {
     let ext = match req.format {
         ExportFormat::Obj => "obj",
         ExportFormat::Glb if req.axis_conversion != AxisConversion::Exporter => "glb",
@@ -325,7 +333,7 @@ pub fn compile_and_publish(req: &ExportRequest) -> Result<ExportBundleResult> {
     let report_name = format!("{base}.report.json");
     let build_path = req.output_dir.join(format!("{base}.build.json"));
     let path = stage.dir.join(&geometry);
-    let (losses, vertices, triangles, mtl_path) = if req.format == ExportFormat::Glb {
+    let (format_losses, vertices, triangles, mtl_path) = if req.format == ExportFormat::Glb {
         let stats = export_glb(&req.parts, req, &path)?;
         (stats.losses, stats.vertex_count, stats.triangle_count, None)
     } else {
@@ -337,6 +345,7 @@ pub fn compile_and_publish(req: &ExportRequest) -> Result<ExportBundleResult> {
             Some(target.join(format!("{base}.mtl"))),
         )
     };
+    losses.extend(format_losses);
     checked_json(&stage.dir.join(&meta), &metadata(req, &geometry)?)?;
     checked_json(&stage.dir.join(&report_name), &report(req, &losses)?)?;
     let outputs = stage.outputs()?;

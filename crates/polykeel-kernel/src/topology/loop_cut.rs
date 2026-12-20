@@ -1,4 +1,5 @@
 use super::*;
+use polykeel_mesh::{EditableMesh, loop_edges};
 use std::collections::VecDeque;
 
 #[derive(Debug)]
@@ -16,29 +17,23 @@ pub fn loop_cut(mesh: &PolyMesh, seed: Edge, t: f64, allow_boundary: bool) -> Re
     if !(0. < t && t < 1.) || seed.0 == seed.1 {
         return Err(Invalid("loop_cut requires a directed edge and 0 < t < 1"));
     }
-    let adj = mesh.adjacency()?;
-    let mut degree = vec![0u32; mesh.vertices.len()];
-    for &(a, b) in adj.incidence.keys() {
-        degree[a as usize] += 1;
-        degree[b as usize] += 1;
-    }
+    let mut surface = EditableMesh::from_polygons(mesh)?;
     let mut queue = VecDeque::from([seed]);
-    let mut cuts = BTreeMap::<Edge, (u32, u32)>::new();
-    let mut faces = BTreeMap::<usize, usize>::new();
+    let mut cuts = BTreeMap::<Edge, u32>::new();
+    let mut ordered = vec![];
+    let mut faces = BTreeMap::<u32, usize>::new();
     let mut boundary = 0;
     while let Some((a, b)) = queue.pop_front() {
         let key = edge_key(a, b);
-        if let Some(&(from, _)) = cuts.get(&key) {
+        if let Some(&from) = cuts.get(&key) {
             if from != a {
                 return Err(Invalid("loop_cut reverses direction around this strip"));
             }
             continue;
         }
-        let incident = adj
-            .incidence
-            .get(&key)
-            .ok_or(Invalid("loop_cut seed is not an edge"))?;
+        let incident = surface.edge_faces(key);
         match incident.len() {
+            0 => return Err(Invalid("loop_cut seed is not an edge")),
             1 if allow_boundary => boundary += 1,
             1 => {
                 return Err(error(
@@ -48,7 +43,7 @@ pub fn loop_cut(mesh: &PolyMesh, seed: Edge, t: f64, allow_boundary: bool) -> Re
                     ),
                 ));
             }
-            2 if adj.half_edges[incident[0]].twin.is_some() => {}
+            2 => {}
             _ => {
                 return Err(error(
                     Code::NonManifold,
@@ -57,81 +52,66 @@ pub fn loop_cut(mesh: &PolyMesh, seed: Edge, t: f64, allow_boundary: bool) -> Re
             }
         }
         for v in [a, b] {
-            if degree[v as usize] > 4 {
+            if surface.surface_neighbors(v).len() > 4 {
                 return Err(error(
                     Code::InvalidGeometry,
                     format!("loop_cut stopped at pole vertex {v}"),
                 ));
             }
         }
-        let new =
-            u32::try_from(mesh.vertices.len() + cuts.len()).map_err(|_| Invalid("vertex limit"))?;
-        cuts.insert(key, (a, new));
-        for &index in incident {
-            let h = &adj.half_edges[index];
-            let vertices = &mesh.faces[h.face].vertices;
+        cuts.insert(key, a);
+        ordered.push((a, b));
+        let mut previous = None;
+        for fi in incident {
+            let vertices = surface.face_vertices(fi).unwrap();
+            let corner = loop_edges(vertices).position(|e| e == key).unwrap();
+            let start = vertices[corner];
+            if previous == Some(start) {
+                return Err(error(
+                    Code::NonManifold,
+                    format!("ambiguous loop_cut at edge {a}-{b}"),
+                ));
+            }
+            previous = Some(start);
             if vertices.len() != 4 {
                 return Err(error(
                     Code::InvalidGeometry,
-                    format!("loop_cut stopped at non-quad face {}", h.face),
+                    format!("loop_cut stopped at non-quad face {fi}"),
                 ));
             }
-            if let Some(&corner) = faces.get(&h.face) {
-                if corner % 2 != h.corner % 2 {
+            if let Some(&prior) = faces.get(&fi) {
+                if prior % 2 != corner % 2 {
                     return Err(Invalid("loop_cut strip crosses itself"));
                 }
                 continue;
             }
-            faces.insert(h.face, h.corner);
-            let u = vertices[(h.corner + 3) % 4];
-            let v = vertices[(h.corner + 2) % 4];
-            queue.push_back(if h.vertex == a { (u, v) } else { (v, u) });
+            faces.insert(fi, corner);
+            let u = vertices[(corner + 3) % 4];
+            let v = vertices[(corner + 2) % 4];
+            queue.push_back(if start == a { (u, v) } else { (v, u) });
         }
     }
     if boundary != 0 && boundary != 2 {
         return Err(Invalid("loop_cut needs a ring or two boundary ends"));
     }
-    let mut out = mesh.clone();
-    out.vertices
-        .resize(mesh.vertices.len() + cuts.len(), DVec3::ZERO);
-    for (&(a, b), &(from, id)) in &cuts {
-        let s = if from == a { t } else { 1. - t };
-        out.vertices[id as usize] = mesh.vertices[a as usize].lerp(mesh.vertices[b as usize], s);
-        crate::edit::split_marks(&mut out, (a, b), id);
+    // Keep discovery order for vertex IDs. Direct edits, patch subdivision
+    // and quad strips all share the same split, including UVs and edge marks.
+    for edge in ordered {
+        crate::local_subdivision::split(&mut surface, edge, t)?;
     }
-    for (&fi, &i) in &faces {
-        let original = &mesh.faces[fi];
-        let mut ring = subset(original, &[]);
-        for step in 0..4 {
-            let j = (i + step) % 4;
-            let next = (j + 1) % 4;
-            let (a, b) = (original.vertices[j], original.vertices[next]);
-            ring.vertices.push(a);
-            let attr = |j: usize| original.corners.get(j).cloned().unwrap_or_default();
-            let left = attr(j);
-            ring.corners.push(left.clone());
-            if step % 2 == 0 {
-                let (from, id) = cuts[&edge_key(a, b)];
-                let s = if a == from { t } else { 1. - t };
-                let right = attr(next);
-                if !left.uvs.keys().eq(right.uvs.keys()) {
-                    return Err(error(
-                        Code::UvRebindRequired,
-                        "incomplete UVs across loop_cut",
-                    ));
-                }
-                let mut mid = crate::subdivision::mix(&left, &right, s);
-                if let (Some(x), Some(y)) = (left.normal, right.normal) {
-                    mid.normal = Some(unit(x.lerp(y, s))?);
-                }
-                ring.vertices.push(id);
-                ring.corners.push(mid);
-            }
+    for (&fi, &corner) in &faces {
+        let seed = mesh.faces[fi as usize].vertices[corner];
+        let ring = surface.face(fi)?;
+        if ring.vertices.len() != 6 {
+            return Err(Invalid("loop_cut expected two split sides"));
         }
+        let offset = ring.vertices.iter().position(|&v| v == seed).unwrap();
+        let child = |order: [usize; 4]| subset(&ring, &order.map(|i| (i + offset) % 6));
         // [a, cut_ab, b, c, cut_cd, d] in the original winding.
-        out.faces[fi] = subset(&ring, &[0, 1, 4, 5]);
-        out.faces.push(subset(&ring, &[1, 2, 3, 4]));
+        surface.add_face(child([1, 2, 3, 4]))?;
+        surface.replace_face(fi, child([0, 1, 4, 5]))?;
     }
+    let out = surface.to_polygons()?;
     validate_surface(&out)?;
     Ok(LoopCut {
         mesh: out,

@@ -62,7 +62,7 @@ pub struct SpatialFalloffMask {
 }
 fn neighbors(m: &PolyMesh) -> Result<Vec<Vec<u32>>> {
     let mut adj = vec![vec![]; m.vertices.len()];
-    for &(a, b) in m.adjacency()?.incidence.keys() {
+    for &(a, b) in m.adjacency()?.incidence.keys().chain(&m.loose_edges) {
         adj[a as usize].push(b);
         adj[b as usize].push(a);
     }
@@ -564,6 +564,15 @@ pub(crate) fn weld_compatible(
             ids[i] = ids[ids[i] as usize];
         }
     }
+    for &(a, b) in &m.loose_edges {
+        if a >= b || b as usize >= ids.len() {
+            return Err(Invalid("invalid loose edge"));
+        }
+        let e = edge_key(ids[a as usize], ids[b as usize]);
+        if e.0 != e.1 {
+            out.loose_edges.insert(e);
+        }
+    }
     for f in &m.faces {
         let mut indices = vec![];
         for (i, &id) in f.vertices.iter().enumerate() {
@@ -593,6 +602,11 @@ pub(crate) fn weld_compatible(
         if normal(&out.vertices, &g.vertices).is_err() {
             stats.removed_faces += 1;
             continue;
+        }
+        if !out.loose_edges.is_empty() {
+            for e in polykeel_mesh::loop_edges(&g.vertices) {
+                out.loose_edges.remove(&e);
+            }
         }
         out.faces.push(g);
     }
