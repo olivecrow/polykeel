@@ -1,6 +1,6 @@
 # Development performance measurements
 
-Windows 11 x64, Ryzen 5 5600X, 64 GiB RAM, RTX 3070, 2026-12-20. These numbers describe one machine running other applications. A new process can still benefit from filesystem and driver caches. The current executable is a locked, optimized build of PolyKeel 0.1.0 with SDK revision 1. No release is implied. macOS, Linux and other adapters were not timed.
+Windows 11 x64, Ryzen 5 5600X, 64 GiB RAM, RTX 3070, 2026-12-20. These numbers describe one machine running other applications. A new process can still benefit from filesystem and driver caches. “Current” in these tables refers to the locked, optimized PolyKeel 0.1.0 build with SDK revision 1 used in this study. Later builds have separate results. No release is implied. macOS, Linux and other adapters were not timed.
 
 ## Which path to use
 

@@ -2,7 +2,7 @@
 
 **Development · SDK revision 2 · Keel v1** · Headless Rust modeler · JSON CLI & Python · MIT
 
-[Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [All features](docs/usage.md) · [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
+[Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [All features](docs/usage.md) · [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md) · [Benchmarks](#benchmarks)
 
 Describe a model in JSON, change one part, check the geometry and export a GLB or OBJ. An agent can work by part ID and read the results without opening an editor. The same scene drives the model, inspection images and geometry handoff.
 
@@ -87,6 +87,17 @@ Use a [source build](#build-the-lamp) for the following Python recipes. Check `f
 | [Organic blend](examples/organic-blend/scene.json) | Explore a sandstone form and its local material projection. |
 
 For short machine-readable replies, use [one-shot JSON jobs](AGENT.md). For incremental edits, keep one `serve --stdio` process with the [Python SDK](sdk/python/polykeel.py) or speak JSON-RPC directly. See the [agent guide](docs/agent-use.md), [schemas](schemas/v1/) and [mesh exchange contract](docs/exchange.md).
+
+## Benchmarks
+
+On a mesh with **20,480,001 triangles**, the PolyKeel core took **2.284 ms** for 1,188 edits and queries after warm-up. Capturing 12 views of a different, 120,008-triangle shield took **501 ms** from launch to exit. The full modeling study also counted time spent planning, writing code and reviewing the asset.
+
+![Warm edits in ms, PolyKeel 2.284, Three.js 5.326, Blender 3.569. Twelve views in ms, PolyKeel 501.01, Three.js 1,903.64, Blender 6,128.98. Blender finished the gate first.](docs/benchmarks.svg)
+
+- [Loaded geometry](benchmarks/performance.md#indexed-geometry) covers 12 operations × 99 samples, excluding the first call per operation, preparation and SDK transport. Some individual edits were faster in BMesh or Three.js.
+- [Capture to disk](benchmarks/performance.md#capture-to-disk) includes import, rendering and PNG writes. The cameras matched. Lighting, antialiasing and process lifetimes differed.
+
+The first two panels use the archived PolyKeel 0.1.0 study with SDK revision 1, Three.js and Blender on Windows 11, Ryzen 5 5600X and RTX 3070. [Trial counts, commands and build hashes](benchmarks/performance.md) document that snapshot. The production study below used an earlier build.
 
 ## A modeling case study
 
