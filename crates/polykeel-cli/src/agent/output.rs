@@ -50,7 +50,7 @@ impl Stage {
         fs::create_dir(&dir)?;
         Ok(Some(Self {
             dir,
-            destination: path.clone(),
+            destination: path.to_path_buf(),
             committed: false,
         }))
     }

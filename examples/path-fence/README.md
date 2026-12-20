@@ -42,3 +42,5 @@ with PolykeelSession() as pk:
 - Use a source without instances or a relation that controls its pose. The first record moves the part. Later records create `post.i.1`, `post.i.2`, etc. Scale stays fixed. Filter records in Python before placing. Invalid input, including an export ID collision, leaves the scene unchanged.
 - Remove zero-length segments. For reversed joints or zero tangents (including tension 1), fix the indicated zero-based segment or use `keep`. Vertical segments allow `tangent` and `keep`.
 - Curved distance tolerance defaults to 0.0005 m. Increase it at the subdivision cap (4,096 pieces or depth 32) or inversion cap (56 iterations). Request at most 65,536 placements.
+
+[All features](../../docs/usage.md) · [Placement guide](../../docs/features/sample_path.md)

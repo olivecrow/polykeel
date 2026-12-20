@@ -1,5 +1,17 @@
-# PolyKeel repository workflow
+# PolyKeel repository instructions
 
-- Use `development` for routine work, including code, tests, examples, documentation and commits. This is the default when the user omits the branch.
-- Check the active branch and working tree before editing and again before committing. If needed, switch to `development` while preserving existing changes. If only `origin/development` exists, track it locally.
-- Reserve `main` for releases and deployment. Promote changes from `development` to `main` only when the user explicitly requests a release or deployment.
+## Shared rules for WorldYard and the Keel tools
+
+1. **Develop on `development`. Release from `main`.** Apply this by default, including documentation, tests and commits. Check the branch and working tree before editing and again before committing. Track `origin/development` if available. If neither exists, create `development` from the intended base, normally `main`. Preserve staged, unstaged and untracked work. Never force a switch. Reserve promotion to `main`, release builds for distribution, tagging and publishing for an explicit release request.
+2. **Use Rust and Keel v1.** PolyKeel, UVKeel and BakeKeel implement their core and CLI in Rust. Keep `describe --json`, operation schemas, `<op> --request FILE|- --json`, read-only `check`, UTF-8 responses, request IDs and exits 0 (success), 1 (execution or incomplete check), 2 (invalid request), 3 (completed rejection) consistent. Extend discovery additively. Keep optional bindings compatible.
+3. **Target Windows, macOS and Linux.** Keep the CLI and core portable. Isolate platform-specific code and optional acceleration, provide a usable baseline and document prerequisites. Report build, execution and hardware evidence per target. List untested targets explicitly.
+4. **Keep Keel headless.** Provide no GUI, hidden window or interactive prompt. Offscreen renders and file previews are valid outputs.
+5. **Use the terminal directly.** None of the four products ships or requires an MCP server. Keep commands local and noninteractive. An optional caller-owned stdio session may supplement one-shot jobs. WorldYard is a portable skill and may use an existing external bridge when available.
+6. **Document each feature.** Give each operation or capability its own task guide, a short example, prerequisites, expected result and checks. Maintain a separate categorized index, links to related features and a path back. Keep discovery, embedded guides, examples and packaged files in sync. Check links and examples after changes.
+7. **Distribute without an installer.** Document a terminal download, verification and first use from a clean directory. Publish portable Keel archives with checksums per supported target. Keep WorldYard installable by copying the skill from an authorized checkout. Require no project-specific path or global installation.
+8. **Keep all four independent.** No sibling checkout, binary, private guide, engine or running service is a required dependency. Test standalone jobs with neutral inputs. Keep file exchange optional. Without PolyKeel, WorldYard can model with Blender (including external Blender MCP), Three.js or another modeler. Without BakeKeel use a capable baker such as TextureCraft or Substance Painter. Without UVKeel use Blender, Three.js with suitable UV tooling or another UV author. Verify the same deliverables and disclose missing coverage.
+9. **Keep WorldYard development current.** When a Keel capability, interface, packaging or limitation changes, update the corresponding WorldYard `development` discovery and workflow guidance alongside it. Compare actual build discovery and examples, including pending changes. Distinguish development-only functionality from verified releases. Keep private material out of public repositories. If the private checkout is unavailable, record the precise follow-up without blocking standalone use.
+
+## Working in PolyKeel
+
+Use [the quick start](AGENT.md) and [feature index](docs/usage.md). Build with `cargo build --locked --release -p polykeel-cli`. Run `cargo test --locked --release --workspace` and check the CLI from a fresh directory. Keep the executable and Python SDK revision paired. Preserve one-shot and session behavior.

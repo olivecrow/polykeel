@@ -2,7 +2,7 @@
 
 **v0.1.0-beta.1** · Headless Rust modeler · JSON CLI & Python · MIT
 
-[Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
+[Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [All features](docs/usage.md) · [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md)
 
 Describe a model in JSON, change one part, check the geometry and export a GLB or OBJ. An agent can work by part ID and read the results without opening an editor. The same scene drives the model, inspection images and geometry handoff.
 
@@ -11,6 +11,33 @@ Describe a model in JSON, change one part, check the geometry and export a GLB o
 | ![Vented desk lamp with a brass arm and teal shade](docs/lamp-material_preview.png) | ![Triangle edges on the curved arm, vent holes and shade](docs/lamp-wireframe.png) | ![The base, arm and shade identified by color](docs/lamp-part_id.png) |
 
 These are three captures from the [desk lamp scene](examples/desk-lamp/scene.json). A solid disk with a ring of cutters makes the base. A swept section makes the arm. A revolved profile makes the shade.
+
+## Get the Windows CLI from a terminal
+
+The published Windows x64 archive needs no installer. In PowerShell from an empty folder, use GitHub CLI to download this beta and verify the exact archive before extraction.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$zip = 'PolyKeel-v0.1.0-beta.1-windows-x86_64.zip'
+gh release download v0.1.0-beta.1 --repo olivecrow/polykeel --pattern $zip --pattern SHA256SUMS.txt
+if ($LASTEXITCODE) { throw 'Download failed' }
+$rows = @(Get-Content SHA256SUMS.txt | Where-Object { $_ -cmatch ('^[a-fA-F0-9]{64}\s+\*?' + [regex]::Escape($zip) + '$') })
+if ($rows.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $rows[0].Substring(0,64)) { throw 'Checksum mismatch' }
+if (Test-Path -LiteralPath 'PolyKeel') { throw 'Choose a fresh folder' }
+Expand-Archive -LiteralPath $zip -DestinationPath 'PolyKeel'
+Set-Location -LiteralPath 'PolyKeel'
+.\polykeel.exe describe --json
+```
+
+Confirm `tool` is `polykeel`, `release_tag` is `v0.1.0-beta.1` and `interface_version` is 1. Use the guides shipped with that build. Check discovery before using features in this checkout.
+
+### Platform targets
+
+Windows, macOS and Linux are development targets. Only Windows x64 has a verified binary package here. Native macOS and Linux runs are unverified. Use the locked Cargo build below on a source checkout. On macOS and Linux, run `./target/release/polykeel describe --json` from the root. Source previews select Metal on macOS, Vulkan on Linux, and Vulkan with DX12 fallback on Windows. Modeling, checks and discovery need no graphics adapter.
+
+### Find a feature offline
+
+When discovery includes `documentation`, use `polykeel describe --features --json` and `polykeel describe --feature check --json`. See the [categorized guides](docs/usage.md) for walkthroughs. These lookups are available in the development build.
 
 ## Build the lamp
 
@@ -76,6 +103,6 @@ Blender finished first. Only Three.js included the east lodge. The two highest r
 
 - Use `describe <op> --schema --json` for a single job schema. Native commands such as `polykeel check <scene>` return additional detail and have their own output format.
 - A check covers only the listed tests. Inspect diagnostics, export losses, UV channels and the imported model in the target environment. The exchange files stop at prepared geometry.
-- The Windows x86-64 build uses MSVC. Capture requires a compatible DX12 or Vulkan adapter. Other platforms are unverified.
+- The Windows x86-64 build uses MSVC. The Windows package requires a compatible DX12 or Vulkan adapter for capture.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

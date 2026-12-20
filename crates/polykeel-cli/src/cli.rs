@@ -14,7 +14,7 @@ use std::{
     name = "polykeel",
     version,
     about = "Headless scene modeling and validation",
-    after_help = "JSON jobs\n  polykeel describe --json\n  polykeel describe <op> --schema --json\n  polykeel <op> --request job.json|- --json",
+    after_help = "JSON jobs\n  polykeel describe --json\n  polykeel describe --features --json\n  polykeel describe --feature <name> --json\n  polykeel describe <op> --schema --json\n  polykeel <op> --request job.json|- --json",
     disable_help_subcommand = true
 )]
 struct Cli {

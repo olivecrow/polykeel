@@ -221,10 +221,11 @@ fn offscreen() {
     // Each cold sample starts with no wgpu instance or previously initialized device.
     if let Ok(case) = std::env::var("POLYKEEL_SPIKE_B") {
         let (api, width) = case.split_once('/').unwrap();
-        let backend = if api == "dx12" {
-            Backends::DX12
-        } else {
-            Backends::VULKAN
+        let backend = match api {
+            "dx12" => Backends::DX12,
+            "metal" => Backends::METAL,
+            "vulkan" => Backends::VULKAN,
+            _ => panic!("Unknown backend {api}"),
         };
         render(backend, width.parse().unwrap());
         return;
@@ -232,6 +233,9 @@ fn offscreen() {
     for api in [
         #[cfg(windows)]
         "dx12",
+        #[cfg(target_os = "macos")]
+        "metal",
+        #[cfg(not(target_os = "macos"))]
         "vulkan",
     ] {
         for width in [384, 513] {

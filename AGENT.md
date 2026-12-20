@@ -1,5 +1,7 @@
 # PolyKeel for agents
 
+[Feature index](docs/usage.md) · If `documentation` is advertised, run `polykeel describe --features --json` or `polykeel describe --feature check --json` offline.
+
 Run `polykeel describe --json` once per build. Check `version`, `sdk_revision`, `features` and `session.only`. This source uses `0.1.0`, SDK revision `1` and interface v1. A release tag alone cannot establish compatibility. For one schema use `polykeel describe check --schema --json`.
 
 ## Check and view a saved mesh

@@ -51,5 +51,5 @@ serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
 tiny-skia = "0.12"
 tracing = "0.1"
-wgpu = { version = "31", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "counters"] }
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "vulkan", "wgsl", "counters"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }

@@ -1,4 +1,5 @@
 //! One-shot Keel v1. This module is standalone so each product ships independently.
+mod catalog;
 mod json;
 mod output;
 pub mod schema;
@@ -190,7 +191,23 @@ fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
         out["release_tag"] = json!(option_env!("KEEL_RELEASE_TAG"));
         out["limits"] = json!({"request_bytes":MAX_JOB_BYTES});
         tool::describe(out);
+        out["documentation"] = json!({
+            "index": catalog::INDEX,
+            "list": "describe --features --json",
+            "read": "describe --feature <name> --json"
+        });
         return Ok(0);
+    }
+    match args {
+        ["describe", "--features", "--json"] => {
+            *out = catalog::describe(identity, None)?;
+            return Ok(0);
+        }
+        ["describe", "--feature", name, "--json"] => {
+            *out = catalog::describe(identity, Some(name))?;
+            return Ok(0);
+        }
+        _ => {}
     }
     if let ["describe", _, "--schema", "--json"] = args {
         if !known {
@@ -295,7 +312,7 @@ pub fn run() -> ExitCode {
     }
     if utf8 && (args == ["--help"] || args == ["-h"]) {
         println!(
-            "{} {VERSION}\n  describe --json\n  describe <op> --schema --json\n  <op> --request job.json|- --json\nOperations: {}",
+            "{} {VERSION}\n  describe --json\n  describe --features --json\n  describe --feature <name> --json\n  describe <op> --schema --json\n  <op> --request job.json|- --json\nOperations: {}",
             tool::NAME,
             tool::OPS.join(", ")
         );

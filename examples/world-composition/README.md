@@ -59,3 +59,5 @@ The standalone CLI reads the files under `buildings/`. The integration tests rea
   "parts": {"tower": {"geometry": "drum", "detail_tier": "rough"}}
 }
 ```
+
+[All features](../../docs/usage.md) · [Placement guide](../../docs/features/instances.md)

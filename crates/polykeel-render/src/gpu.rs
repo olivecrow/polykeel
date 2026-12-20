@@ -44,7 +44,14 @@ pub struct HeadlessRenderer {
 
 impl HeadlessRenderer {
     pub fn new() -> Result<Self> {
-        Self::try_backends(&[Backends::VULKAN, Backends::DX12])
+        Self::try_backends(&[
+            #[cfg(target_os = "macos")]
+            Backends::METAL,
+            #[cfg(not(target_os = "macos"))]
+            Backends::VULKAN,
+            #[cfg(windows)]
+            Backends::DX12,
+        ])
     }
 
     fn try_backends(backends: &[Backends]) -> Result<Self> {

@@ -250,3 +250,39 @@ fn compile_publishes_only_complete_handoffs() {
     assert!(!d.0.join("partial").exists());
     assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
 }
+
+#[test]
+fn feature_guides_match_discovery_and_package_files() {
+    let d = Temp::new("guides");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let info = d.call(&["describe", "--json"], "", 0);
+    let list = d.call(&["describe", "--features", "--json"], "", 0);
+    assert_eq!(info["documentation"]["index"], "docs/usage.md");
+    assert_eq!(list["index"], info["documentation"]["index"]);
+    let index = fs::read_to_string(root.join("docs/usage.md")).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for guide in list["features"].as_array().unwrap() {
+        let id = guide["name"].as_str().unwrap();
+        assert!(ids.insert(id), "{id}");
+        let doc = format!("docs/features/{id}.md");
+        assert_eq!(guide["doc"], doc);
+        let source = fs::read_to_string(root.join(doc)).unwrap();
+        assert!(source.contains("](../usage.md)"));
+        assert!(index.contains(&format!("](features/{id}.md)")));
+        assert!(!guide["description"].as_str().unwrap().is_empty());
+        let feature = d.call(&["describe", "--feature", id, "--json"], "", 0);
+        assert_eq!(feature["feature"], *guide);
+        assert_eq!(feature["markdown"], source);
+    }
+    for key in [
+        &info["operations"],
+        &info["features"],
+        &info["session"]["only"],
+    ] {
+        for entry in key.as_array().into_iter().flatten() {
+            assert!(ids.contains(entry.as_str().unwrap()), "{entry}");
+        }
+    }
+    let bad = d.call(&["describe", "--feature", "../README", "--json"], "", 2);
+    assert_eq!(bad["error"]["code"], "UNKNOWN_FEATURE");
+}
