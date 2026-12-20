@@ -114,6 +114,7 @@ fn config(req: &InspectRequest, view: &str) -> Result<r::RenderConfig> {
         locked: None,
     };
     Ok(r::RenderConfig {
+        target: req.look_at,
         preset: preset(req)?,
         style,
         mode,
@@ -592,6 +593,17 @@ fn references(
     if req.compare_layer == Some(CompareLayer::ModelOnly) {
         return Ok(());
     }
+    let direction;
+    let view = if view.is_empty() {
+        direction = match &req.direction {
+            Some(CaptureDirection::View(v)) => name(v),
+            Some(CaptureDirection::Vector(_)) => "custom".to_string(),
+            None => "iso_fr".to_string(),
+        };
+        direction.as_str()
+    } else {
+        view
+    };
     for id in req.refs.iter().flatten() {
         let image = state
             .reference_images
@@ -709,7 +721,7 @@ fn perspective_planes(c: &CameraDef, b: Aabb3) -> (f64, f64) {
     };
     (near, far)
 }
-fn named_camera(c: &CameraDef, b: Aabb3, preset: r::CapturePreset) -> r::CameraSnapshot {
+pub(crate) fn named_camera(c: &CameraDef, b: Aabb3, preset: r::CapturePreset) -> r::CameraSnapshot {
     let (w, h) = preset.dimensions();
     let aspect = w as f64 / h as f64;
     let up = c.up.unwrap_or(DVec3::Y);
@@ -948,6 +960,9 @@ fn prepare_view(
         .as_ref()
         .and_then(|m| m.get(view))
         .or_else(|| s.doc.cameras.get(view));
+    if camera.is_some() && req.look_at.is_some() {
+        return Err(invalid("look_at conflicts with a named camera"));
+    }
     let mut cfg = config(req, if camera.is_some() { "" } else { view })?;
     if req.space == Some(Space::Local) {
         let hits = targets(s, req)?;
@@ -975,7 +990,11 @@ fn prepare_view(
         {
             cfg.camera.projection = r::Projection::Orthographic;
         }
-        cfg.camera.direction = Custom(s.world.part(&hits[0].part)?.placed.transform.rotation * dir);
+        let placement = s.world.part(&hits[0].part)?.placed.transform;
+        cfg.camera.direction = Custom(placement.rotation * dir);
+        if let Some(p) = req.look_at {
+            cfg.target = Some(placement.matrix()?.transform_point3(p));
+        }
     }
     let mut scene = render_scene(s, req, &mut cfg)?;
     references(&mut scene, state, base, req, view, s)?;

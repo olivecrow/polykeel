@@ -178,6 +178,13 @@ fn findings(v: &Value) -> Vec<Value> {
             if let Some(check) = d["check_id"].as_str() {
                 diag["check"] = json!(check)
             }
+            // Keep the first measured witness when grouping like scene findings.
+            if d["measurement"]["depth_m"].is_number()
+                || d["measurement"]["silhouette_delta"].is_object()
+            {
+                diag["measurement"] = d["measurement"].clone();
+                diag["threshold"] = d["threshold"].clone();
+            }
             summarize(d, "parts", "parts_total", &mut diag);
             (diag, 0usize)
         });

@@ -27,7 +27,7 @@ pub(crate) struct Asset {
     facts: Option<Facts>,
     view_blas: Option<Arc<MeshBlas>>,
     batches: Option<Vec<preview::Batch>>,
-    captures: frames::Frames,
+    captures: frames::Frames<(polykeel_render::RenderConfig, Option<String>)>,
 }
 
 impl Asset {
@@ -155,7 +155,9 @@ impl Session {
                 let info = staged.load_asset(input, false, None)?;
                 let a = staged.asset.as_mut().unwrap();
                 preview.queries(a)?;
-                a.prepare_batches()?;
+                if preview.needs_full_mesh() {
+                    a.prepare_batches()?;
+                }
                 Ok::<_, PolykeelError>((staged, info))
             },
             polykeel_render::HeadlessRenderer::new,

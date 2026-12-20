@@ -1,4 +1,4 @@
-//! Linear patch subdivision. A boundary split is shared by both incident
+//! Patch subdivision with optional interior relaxation. A boundary split is shared by both incident
 //! loops. Only selected faces acquire interior edges or recurse at level > 1.
 use crate::subdivision::{center_corner, mix};
 use crate::*;
@@ -133,7 +133,12 @@ fn children(f: &PolyFace, mut ring: PolyFace, center: Option<u32>) -> Vec<PolyFa
     }
 }
 
-pub(crate) fn subdivide_faces(m: &mut Surface<'_>, faces: &[u32], levels: usize) -> Result<()> {
+pub(crate) fn subdivide_faces(
+    m: &mut Surface<'_>,
+    faces: &[u32],
+    levels: usize,
+    smooth: bool,
+) -> Result<()> {
     let mut current: BTreeSet<_> = faces.iter().copied().collect();
     check(levels, current.len(), 4)?;
     for level in 0..levels {
@@ -187,6 +192,73 @@ pub(crate) fn subdivide_faces(m: &mut Surface<'_>, faces: &[u32], levels: usize)
             m.replace_face(fi, first)?;
             current.insert(fi);
         }
+        if smooth {
+            relax_interior(m, &current)?;
+        }
+    }
+    Ok(())
+}
+
+/// One simultaneous half-step towards the one-ring mean. Only closed fans
+/// belonging entirely to this level can move. Keep sharp and wire boundaries.
+fn relax_interior(m: &mut Surface<'_>, faces: &BTreeSet<u32>) -> Result<()> {
+    let mut vertices = BTreeSet::new();
+    for &f in faces {
+        vertices.extend(
+            m.face_vertices(f)
+                .ok_or(Invalid("missing child"))?
+                .iter()
+                .copied(),
+        );
+    }
+    let mut moves = Vec::new();
+    'vertex: for v in vertices {
+        if !m.loose_edges().neighbors(v).is_empty() {
+            continue;
+        }
+        let mut ring = BTreeMap::new();
+        for &fi in m.incident_faces(v) {
+            if !faces.contains(&fi) {
+                continue 'vertex;
+            }
+            let vs = m.face_vertices(fi).ok_or(Invalid("missing neighbor"))?;
+            let i = vs
+                .iter()
+                .position(|&j| j == v)
+                .ok_or(Invalid("invalid fan"))?;
+            let (a, b) = (vs[(i + vs.len() - 1) % vs.len()], vs[(i + 1) % vs.len()]);
+            if ring.insert(a, b).is_some() {
+                return Err(unsupported("non-manifold interior fan"));
+            }
+            let flags = m.flags(edge_key(a, v));
+            if flags.hard || flags.seam || flags.crease.unwrap_or_default() > 0. {
+                continue 'vertex;
+            }
+        }
+        if ring.len() < 3 || ring.values().any(|a| !ring.contains_key(a)) {
+            continue;
+        }
+        let start = *ring.keys().next().unwrap();
+        let mut i = start;
+        let mut sum = DVec3::ZERO;
+        for step in 0..ring.len() {
+            sum += m.point(i).unwrap();
+            i = ring[&i];
+            if i == start && step + 1 < ring.len() {
+                return Err(unsupported("disconnected interior fan"));
+            }
+        }
+        if i != start {
+            return Err(unsupported("invalid interior fan"));
+        }
+        let old = m.point(v).unwrap();
+        let new = old.lerp(sum / ring.len() as f64, 0.5);
+        if old != new {
+            moves.push((v, new));
+        }
+    }
+    for (i, p) in moves {
+        m.move_vertex(i, p)?;
     }
     Ok(())
 }

@@ -54,10 +54,17 @@ class CleanupTests(FileCase):
             )
             if flag == "material":
                 p.material_override(Sel.faces.role("face.1").expect(1), "stripe")
-            else:
-                getattr(p, flag)(Sel.edges.length(min=1.3).expect(1))
+            elif flag == "hard_edges":
+                p.hard_edges(Sel.edges.length(min=1.3).expect(1))
             p.cleanup()
-            glb = self.export(scene)
+            if flag == "uv_seams":
+                self.assertFalse(hasattr(p, "uv_seams"))
+                archive = scene.to_dict()
+                archive["parts"]["strip"]["modifiers"].insert(0, dict(
+                    kind="uv_seam", id="archived", enabled=True, selector=Sel.edges.length(min=1.3).expect(1)))
+                glb = self.legacy_glb(archive)
+            else:
+                glb = self.export(scene)
             self.assertEqual(self.pk.build()["edits"][0]["dissolved_edges"], 0)
             if flag == "material":
                 self.assertEqual({r[0] for r in glb.corners("strip")}, {"default", "stripe"})

@@ -66,8 +66,13 @@ Even a preview can raise `PolykeelError` if `transfer_surface` exceeds `max_dist
 | Clean a flat trim | `part.cleanup()` | Repair, weld matching boundaries and merge safe triangle pairs. |
 | Copy nearby shading | `part.transfer_surface("wall", max_distance=.005)` | Sample world-space normals within 5 mm. Add `materials=True` for slots. Positions stay fixed. |
 
-## Tile and check LOD0
+## Edit and check LOD0
 
+For reproducible v1 jobs use the [selection and review examples](../examples/selection-review/README.md). Look up each option in the [feature index](usage.md). Keep scene [parameters](features/metadata.md) for annotations.
+
+- Follow folded geometry with [geodesic soft moves](features/geodesic.md). Use [smooth local subdivision](features/smooth_subdivision.md) for selected faces with a fixed perimeter.
+- [Aim at a point](features/look_at.md) independently of the selected part or element. [Isolate external geometry](features/asset_isolation.md) for a single mesh, triangle, edge or vertex.
+- Check [penetration tolerance](features/penetration.md) on closed convex parts and [LOD silhouette changes](features/lod_deviation.md) in named cameras. Inspect measurements before changing thresholds.
 - [height_stamp](features/height_stamp.md) uses `part.height_stamp("f:0", "height.png", center=[0,0,0], direction=[0,0,1], up=[0,1,0], size=[1,1], height=.01)` on an existing selection.
 - [soft_move](features/soft_move.md) uses `part.soft_move("v:0", [0,.01,0], .02, falloff=.04)`. Use either edit on an indexed mesh or scene part.
 - Set [wall slots](../examples/tiled-wall/README.md) on each part and [exchange corners](exchange.md) with an external author if needed. Use [legacy snapshots](features/legacy_snapshot.md) for old recipes.

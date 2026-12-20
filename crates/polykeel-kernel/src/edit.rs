@@ -63,6 +63,7 @@ pub enum MeshEdit {
     DeleteFace(usize),
     SubdivideEdges { edges: Vec<Edge>, levels: usize },
     SubdivideFaces { faces: Vec<u32>, levels: usize },
+    SmoothFaces { faces: Vec<u32>, levels: usize },
 }
 
 fn polygon_points(m: &EditableMesh<'_>, f: &PolyFace) -> Result<Vec<DVec3>> {
@@ -365,12 +366,15 @@ fn run_edits(
                         local_subdivision::subdivide_edges(work, edges, levels)?
                     }
                     SubdivideFaces { ref faces, levels } => {
-                        local_subdivision::subdivide_faces(work, faces, levels)?
+                        local_subdivision::subdivide_faces(work, faces, levels, false)?
+                    }
+                    SmoothFaces { ref faces, levels } => {
+                        local_subdivision::subdivide_faces(work, faces, levels, true)?
                     }
                 }
                 if let Some(t) = table.as_deref_mut() {
                     match edit {
-                        SubdivideFaces { faces, .. } => {
+                        SubdivideFaces { faces, .. } | SmoothFaces { faces, .. } => {
                             for id in faces.iter().copied().chain(before..work.next_face()) {
                                 annotate(work, t, id, None, true)?;
                             }
@@ -464,7 +468,7 @@ pub fn mesh_edit(mesh: &PolyMesh, edits: &[MeshEdit]) -> Result<PolyMesh> {
                 MeshEdit::InsetFace { face, .. } | MeshEdit::ExtrudeFace { face, .. } => {
                     *face = original(*face)
                 }
-                MeshEdit::SubdivideFaces { faces, .. } => {
+                MeshEdit::SubdivideFaces { faces, .. } | MeshEdit::SmoothFaces { faces, .. } => {
                     for f in faces {
                         *f = u32::try_from(original(*f as usize))
                             .map_err(|_| Invalid("face id overflow"))?;

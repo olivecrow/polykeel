@@ -1,0 +1,19 @@
+{
+  "interface_version": 1,
+  "request_id": "inspect",
+  "inputs": {
+    "scene": "scene.json"
+  },
+  "params": {
+    "target": "a",
+    "direction": "iso_fr",
+    "style": "simple_lit",
+    "look_at": [
+      0.3,
+      0.4,
+      0.5
+    ],
+    "isolate": true
+  },
+  "output_dir": "out-inspect"
+}

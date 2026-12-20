@@ -313,11 +313,7 @@ impl Session {
                                 },
                                 falloff: *falloff,
                                 curve: modifiers::fall_curve(*curve),
-                                distance: if *distance_metric == DistanceMetric::Euclidean {
-                                    k::DistanceMode::Euclidean
-                                } else {
-                                    k::DistanceMode::Connected
-                                },
+                                distance: modifiers::distance_mode(*distance_metric),
                                 invert: false,
                                 strength: strength.unwrap_or(1.),
                                 preserve: Default::default(),

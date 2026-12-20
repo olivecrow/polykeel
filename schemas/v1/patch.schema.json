@@ -1386,7 +1386,7 @@
           "properties": {
             "kind": {"const": "penetration"},
             "parts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
-            "tolerance": {"type": "number", "minimum": 0},
+            "tolerance": {"description":"Metres of allowed minimum separating translation. Positive values require closed convex solids within 50M vertex projections.","type": "number", "minimum": 0},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
           "additionalProperties": false
@@ -1439,14 +1439,15 @@
         {
           "type": "object",
           "required": ["kind", "part", "reference", "variant", "max_distance"],
+          "dependentRequired":{"max_silhouette_delta":["cameras"],"cameras":["max_silhouette_delta"]},
           "properties": {
             "kind": {"const": "lod_deviation"},
             "part": {"$ref": "#/$defs/Id"},
             "reference": {"$ref": "#/$defs/Variant"},
             "variant": {"$ref": "#/$defs/Variant"},
             "max_distance": {"type": "number", "minimum": 0},
-            "max_silhouette_delta": {"type": "number", "minimum": 0, "maximum": 1},
-            "cameras": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
+            "max_silhouette_delta": {"type": "number", "minimum": 0, "maximum": 1, "description":"Maximum binary silhouette XOR / union per named 384x384 view."},
+            "cameras": {"type": "array","minItems":1, "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
           "additionalProperties": false
@@ -1524,7 +1525,7 @@
           "type": "object",
           "required": ["op", "parameter", "value"],
           "properties": {
-            "op": {"const": "set_parameter"},
+            "op": {"const": "set_parameter", "description":"Update an existing metadata value. No geometry binding."},
             "parameter": {"$ref": "#/$defs/Id"},
             "value": {"$ref": "#/$defs/ParameterValue"},
             "extensions": {"$ref": "#/$defs/Extensions"}
@@ -2247,6 +2248,7 @@
         "fov_deg": {"$ref": "#/$defs/FovDegrees"},
         "ortho_height": {"type": "number", "exclusiveMinimum": 0},
         "padding": {"type": "number", "minimum": 0},
+        "look_at": {"$ref":"#/$defs/Vec3"},
         "frame": {"type": "string", "enum": ["target", "target_and_context", "manual"]},
         "style": {"$ref": "#/$defs/CaptureStyle"},
         "wire_color": {"$ref": "#/$defs/WireColor"},
@@ -2423,7 +2425,7 @@
             "radius": {"type": "number", "exclusiveMinimum": 0},
             "falloff": {"type": "number", "minimum": 0},
             "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
-            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected"], "default": "euclidean"},
             "invert": {"type": "boolean", "default": false},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
@@ -2439,7 +2441,7 @@
             "size": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 3, "maxItems": 3},
             "falloff": {"type": "number", "minimum": 0},
             "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
-            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected"], "default": "euclidean"},
             "invert": {"type": "boolean", "default": false},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
@@ -2456,7 +2458,7 @@
             "radius": {"type": "number", "exclusiveMinimum": 0},
             "falloff": {"type": "number", "minimum": 0},
             "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
-            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected"], "default": "euclidean"},
             "invert": {"type": "boolean", "default": false},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
@@ -2472,7 +2474,7 @@
             "normal": {"$ref": "#/$defs/Direction"},
             "falloff": {"type": "number", "minimum": 0},
             "curve": {"type": "string", "enum": ["linear", "smoothstep", "constant"]},
-            "distance_metric": {"type": "string", "enum": ["euclidean", "connected", "geodesic"], "default": "euclidean"},
+            "distance_metric": {"type": "string", "enum": ["euclidean", "connected"], "default": "euclidean"},
             "invert": {"type": "boolean", "default": false},
             "extensions": {"$ref": "#/$defs/Extensions"}
           },
@@ -2491,6 +2493,7 @@
         "scene_id": {"$ref": "#/$defs/Id"},
         "units": {"type": "string", "enum": ["m"], "default": "m"},
         "parameters": {
+      "description":"Stored scene metadata. Values do not drive geometry.",
           "type": "object",
           "patternProperties": {"^[A-Za-z_][A-Za-z0-9_.-]*$": {"$ref": "#/$defs/ParameterValue"}},
           "additionalProperties": false
@@ -2949,22 +2952,6 @@
         },
         {
           "type": "object",
-          "required": ["id", "enabled", "kind"],
-          "properties": {
-            "id": {"$ref": "#/$defs/Id"},
-            "enabled": {"type": "boolean"},
-            "kind": {"const": "uv_seam"},
-            "selector": {"$ref": "#/$defs/Selector"},
-            "mask": {"$ref": "#/$defs/Mask"},
-            "binding": {"$ref": "#/$defs/Binding"},
-            "preserve": {"$ref": "#/$defs/Preserve"},
-            "strength": {"type": "number", "minimum": 0, "maximum": 1},
-            "extensions": {"$ref": "#/$defs/Extensions"}
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
           "required": ["id", "enabled", "kind", "target_ratio"],
           "properties": {
             "id": {"$ref": "#/$defs/Id"},
@@ -3043,8 +3030,6 @@
             "enabled": {"type": "boolean"},
             "kind": {"const": "soft_move"},
             "selector": {"$ref": "#/$defs/Selector"},
-            "mask": {"$ref": "#/$defs/Mask"},
-            "binding": {"$ref": "#/$defs/Binding"},
             "preserve": {"$ref": "#/$defs/Preserve"},
             "strength": {"type": "number", "minimum": 0, "maximum": 1},
             "target": {"$ref": "#/$defs/EditTarget"},
@@ -3238,10 +3223,10 @@
       "additionalProperties": false
     },
     "Material": {
+      "dependentRequired":{"preview_tile_size":["preview_projection"]},
       "type": "object",
       "properties": {
         "base_color": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4},
-        "vertex_tint": {"type": "boolean"},
         "preview_projection": {
           "type": "string",
           "enum": ["local_box", "world_box"],
@@ -3310,10 +3295,8 @@
       "properties": {
         "resource": {"$ref": "#/$defs/Id"},
         "uri": {"type": "string", "minLength": 1},
-        "color_space": {"type": "string", "enum": ["srgb", "linear"]},
-        "normal_convention": {"type": "string", "enum": ["opengl_y_plus", "directx_y_minus"]},
+        "color_space": {"const":"srgb"},
         "uv_channel": {"$ref": "#/$defs/Id"},
-        "channel_select": {"type": "string", "enum": ["r", "g", "b", "a", "rgb", "rgba"]},
         "sampler": {"$ref": "#/$defs/Sampler"},
         "extensions": {"$ref": "#/$defs/Extensions"}
       },
@@ -3402,6 +3385,7 @@
           "required": ["op", "target", "levels"],
           "properties": {
             "op": {"const": "subdivide_selected"},
+            "smooth": {"type":"boolean","default":false,"description":"Relax only closed interior fans of selected faces."},
             "target": {"$ref": "#/$defs/EditTarget"},
             "levels": {"type": "integer", "minimum": 1, "maximum": 10},
             "extensions": {"$ref": "#/$defs/Extensions"}

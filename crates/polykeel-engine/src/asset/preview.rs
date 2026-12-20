@@ -17,6 +17,7 @@ enum Origin {
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
+    SimpleLit,
     Clay,
     Wireframe,
     Normal,
@@ -27,10 +28,13 @@ enum Mode {
 impl Mode {
     fn apply(self, cfg: &mut r::RenderConfig) {
         cfg.mode = match self {
-            Self::Clay | Self::Wireframe => r::RenderMode::Clay,
+            Self::SimpleLit | Self::Clay | Self::Wireframe => r::RenderMode::Clay,
             Self::Normal | Self::FaceNormal => r::RenderMode::FaceNormal,
             Self::Material => r::RenderMode::MaterialPreview,
         };
+        if matches!(self, Self::SimpleLit) {
+            cfg.style = r::RenderStyle::SimpleLit;
+        }
         cfg.monochrome = matches!(self, Self::Clay | Self::Wireframe);
         cfg.corner_normals = self == Self::Normal;
         // Depth-tested lines over the visible surface. No rear edges bleeding through.
@@ -47,9 +51,11 @@ enum Direction {
     Name(String),
     Vector(DVec3),
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Focus {
+    vertex: Option<u32>,
+    edge: Option<[u32; 2]>,
     part: Option<String>,
     group: Option<String>,
     face: Option<usize>,
@@ -83,6 +89,10 @@ struct Camera {
     direction: Option<Direction>,
     target: Option<DVec3>,
     focus: Option<Focus>,
+    #[serde(default)]
+    isolate: bool,
+    #[serde(default)]
+    context_rings: u32,
     ray_origin: Option<DVec3>,
     distance: Option<f64>,
     fov_deg: Option<f64>,
@@ -157,6 +167,7 @@ pub struct Captures {
 }
 
 struct Frame<'a> {
+    selection: Option<Subset>,
     name: &'a str,
     config: r::RenderConfig,
     hit: Option<usize>,
@@ -164,6 +175,11 @@ struct Frame<'a> {
 }
 
 impl Preview {
+    pub(super) fn needs_full_mesh(&self) -> bool {
+        self.views
+            .iter()
+            .any(|v| !matches!(v,View::Camera(c) if c.isolate))
+    }
     pub(super) fn queries(&self, a: &mut Asset) -> Result<Option<Arc<MeshBlas>>> {
         let measure = self.measure_distance
             || self
@@ -205,7 +221,17 @@ impl Preview {
                         (c.name.as_deref().unwrap_or(label), d, c.as_ref())
                     }
                 };
-                let focus = camera
+                let element=camera.focus.as_ref().is_some_and(|f|f.vertex.is_some()||f.edge.is_some());
+                if camera.context_rings>0 && !camera.isolate {return Err(invalid("context_rings requires isolate=true"));}
+                let selection=if camera.isolate||element{
+                    if !self.compare.is_empty() || self.modes.contains(&Mode::Material) || !self.materials.is_empty() || self.uv_origin.is_some() {
+                        return Err(invalid("asset selection requires one subject and geometry modes without material overrides"));
+                    }
+                    let focus=camera.focus.as_ref().ok_or_else(||invalid("isolate requires focus"))?;
+                    Some(Subset::select(a,focus,camera.isolate,camera.context_rings)?)
+                }else{None};
+                let focus=if let Some(s)=&selection{Some(s.bounds)}else{
+                camera
                     .focus
                     .as_ref()
                     .map(|focus| -> Result<Aabb3> {
@@ -243,7 +269,8 @@ impl Preview {
                             .reduce(Aabb3::union)
                             .ok_or_else(|| invalid("focus matched no source triangles"))
                     })
-                    .transpose()?;
+                    .transpose()?
+                };
                 if [
                     focus.is_some(),
                     camera.target.is_some(),
@@ -279,7 +306,7 @@ impl Preview {
                     [1024, 1024] => r::CapturePreset::Review1024,
                     _ => r::CapturePreset::Custom(w, h),
                 };
-                let config = r::RenderConfig {
+                let mut config = r::RenderConfig {
                     preset,
                     target,
                     focus,
@@ -292,7 +319,12 @@ impl Preview {
                     },
                     ..Default::default()
                 };
+                if let Some(s)=&selection {
+                    config.highlight_vertices.extend(s.vertex);
+                    config.highlight_edges.extend(s.edge);
+                }
                 Ok(Frame {
+                    selection,
                     name,
                     hit: hit.map(|h| h.triangle),
                     config,
@@ -359,7 +391,12 @@ impl Session {
         let mut prepare = || {
             let queries = preview.queries(a)?;
             let frames = preview.frames(a, queries.as_deref())?;
-            a.prepare_batches()?;
+            if frames
+                .iter()
+                .any(|f| f.selection.as_ref().is_none_or(|s| !s.isolate))
+            {
+                a.prepare_batches()?;
+            }
             Ok::<_, PolykeelError>((queries, frames))
         };
         let (queries, frames) = if self.renderer.is_some() {
@@ -423,10 +460,22 @@ impl Session {
                         preview.uv_origin,
                         use_maps,
                     )?
+                } else if frames
+                    .iter()
+                    .all(|f| f.selection.as_ref().is_some_and(|s| s.isolate))
+                {
+                    r::RenderScene::default()
                 } else {
                     a.scene(materials, base, preview.uv_origin, use_maps)?
                 };
                 for (view, frame) in frames.iter().enumerate() {
+                    let subset = frame
+                        .selection
+                        .as_ref()
+                        .filter(|s| s.isolate)
+                        .map(|s| s.scene(a))
+                        .transpose()?;
+                    let scene = subset.as_ref().unwrap_or(&scene);
                     let mut cfg = frame.config.clone();
                     for (m, &mode) in preview.modes.iter().enumerate() {
                         mode.apply(&mut cfg);
@@ -437,7 +486,9 @@ impl Session {
                             let suffix = format!("v{view:02}-m{m}-l{l}");
                             let stem = format!("a{index}-{suffix}");
                             let path = format!("{stem}.png");
-                            let key = (reusable && frame.reference.is_none()).then_some(&cfg);
+                            let cache_key =
+                                (cfg.clone(), frame.selection.as_ref().map(|s| s.key.clone()));
+                            let key = (reusable && frame.reference.is_none()).then_some(&cache_key);
                             let async_png =
                                 many && preview.compare.is_empty() && frame.reference.is_none();
                             let output = frames::Output {
@@ -446,8 +497,7 @@ impl Session {
                                 path: Some(tmp.join(&path)),
                                 parallel: async_png,
                             };
-                            let (capture, reused) =
-                                queue.capture(renderer, &scene, &cfg, output)?;
+                            let (capture, reused) = queue.capture(renderer, scene, &cfg, output)?;
                             captures.reused_images += usize::from(reused);
                             captures.warnings.extend(capture.warnings);
                             if locks[view].is_none() {
@@ -470,6 +520,10 @@ impl Session {
                             let mut record = json!({"asset":index,"view":view,"name":frame.name,
                                 "mode":mode,"light":light,"size":[capture.width,capture.height],
                                 "samples":capture.samples,"path":path});
+                            if let Some(s) = &frame.selection {
+                                record["selection"] = json!({"isolate":s.isolate,"context_rings":s.rings,"focus":s.focus,
+                                 "rendered_triangles":if s.isolate{s.faces.len()}else{a.mesh().indices.len()}});
+                            }
                             captures.paths.push(out.join(&path));
                             if index != 0 {
                                 let first = fs::read(tmp.join(format!("a0-{suffix}.png")))
@@ -483,7 +537,7 @@ impl Session {
                             if let Some(reference) = frame.reference {
                                 let image = reference.compare(
                                     renderer,
-                                    &scene,
+                                    scene,
                                     &cfg,
                                     base,
                                     capture.png.bytes()?,
@@ -511,5 +565,149 @@ impl Session {
             let _ = fs::remove_dir_all(&tmp);
         }
         result
+    }
+}
+
+/// Source triangle and position indices match asset_faces, including split seams.
+struct Subset {
+    faces: BTreeSet<usize>,
+    vertex: Option<DVec3>,
+    edge: Option<(DVec3, DVec3)>,
+    bounds: Aabb3,
+    isolate: bool,
+    rings: u32,
+    focus: Value,
+    key: String,
+}
+impl Subset {
+    fn select(a: &Asset, f: &Focus, isolate: bool, rings: u32) -> Result<Self> {
+        let n = usize::from(f.vertex.is_some())
+            + usize::from(f.edge.is_some())
+            + usize::from(f.face.is_some());
+        if n > 1 || (n == 0 && f.part.is_none() && f.group.is_none()) {
+            return Err(invalid(
+                "choose part/group or a single face, vertex or edge",
+            ));
+        }
+        if rings > 32 || (n == 0 && rings > 0) {
+            return Err(invalid(
+                "use 0..32 context rings with one face, vertex or edge",
+            ));
+        }
+        let mesh = a.mesh();
+        let permitted = |i: usize| {
+            let s = a.surface(i);
+            f.part.as_ref().is_none_or(|p| *p == s.part)
+                && f.group.as_ref().is_none_or(|g| Some(g) == s.group.as_ref())
+        };
+        let p = |v: u32| {
+            mesh.positions
+                .get(v as usize)
+                .copied()
+                .ok_or_else(|| invalid("unknown focus vertex"))
+        };
+        let vertex = f.vertex.map(p).transpose()?;
+        let edge = if let Some([i, j]) = f.edge {
+            if i == j {
+                return Err(invalid("focus edge requires two distinct position indices"));
+            }
+            Some((p(i)?, p(j)?))
+        } else {
+            None
+        };
+        let mut faces = BTreeSet::new();
+        let mut vs = BTreeSet::<u32>::new();
+        vs.extend(f.vertex);
+        vs.extend(f.edge.into_iter().flatten());
+        if let Some(i) = f.face {
+            let tri = mesh
+                .indices
+                .get(i)
+                .filter(|_| permitted(i))
+                .ok_or_else(|| invalid("unknown focus face"))?;
+            faces.insert(i);
+            vs.extend(tri);
+        } else if n == 0 {
+            for (i, t) in mesh.indices.iter().enumerate() {
+                if permitted(i) {
+                    faces.insert(i);
+                    vs.extend(t);
+                }
+            }
+        } else if !mesh
+            .indices
+            .iter()
+            .enumerate()
+            .any(|(i, t)| vs.iter().all(|x| t.contains(x)) && permitted(i))
+        {
+            return Err(invalid(
+                "focus vertex or edge not on requested source surface",
+            ));
+        }
+        for _ in 0..rings {
+            let old = faces.len();
+            for (i, t) in mesh.indices.iter().enumerate() {
+                if !faces.contains(&i) && t.iter().any(|v| vs.contains(v)) && permitted(i) {
+                    faces.insert(i);
+                }
+            }
+            if old == faces.len() {
+                break;
+            }
+            for &i in &faces {
+                vs.extend(mesh.indices[i]);
+            }
+        }
+        let bounds = vs
+            .iter()
+            .map(|&i| {
+                let p = mesh.positions[i as usize];
+                Aabb3 { min: p, max: p }
+            })
+            .reduce(Aabb3::union)
+            .ok_or_else(|| invalid("focus matched no source triangles"))?;
+        let focus = json!(f);
+        let key = json!([focus, isolate, rings]).to_string();
+        Ok(Self {
+            faces,
+            vertex,
+            edge,
+            bounds,
+            isolate,
+            rings,
+            focus,
+            key,
+        })
+    }
+    fn scene(&self, a: &Asset) -> Result<r::RenderScene> {
+        let mut scene = r::RenderScene::default();
+        for reverse in [false, true] {
+            let indices = self
+                .faces
+                .iter()
+                .copied()
+                .filter(|&i| (a.order(i)[1] == 2) == reverse);
+            let mut mesh = inspect::face_subset(a.mesh(), indices, true);
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            if reverse {
+                mesh.reverse_order();
+            }
+            let id = format!("selection_{}", usize::from(reverse));
+            scene.instances.push(r::RenderInstance {
+                part_id: PartId::new(&id)?,
+                id,
+                world_aabb: self.bounds,
+                transform: Transform3::default(),
+                mesh: Arc::new(mesh),
+                control_mesh: None,
+                material: Default::default(),
+                part_color: [1.; 4],
+                vertex_weights: None,
+                visible: true,
+            });
+        }
+        Ok(scene)
     }
 }

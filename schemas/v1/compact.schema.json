@@ -390,10 +390,8 @@
       "properties": {
         "resource": {"$ref": "#/$defs/Id"},
         "uri": {"type": "string", "minLength": 1},
-        "color_space": {"type": "string", "enum": ["srgb", "linear"]},
-        "normal_convention": {"type": "string", "enum": ["opengl_y_plus", "directx_y_minus"]},
+        "color_space": {"const":"srgb"},
         "uv_channel": {"$ref": "#/$defs/Id"},
-        "channel_select": {"type": "string", "enum": ["r", "g", "b", "a", "rgb", "rgba"]},
         "sampler": {"$ref": "#/$defs/Sampler"},
         "extensions": {"$ref": "#/$defs/Extensions"}
       },
@@ -464,6 +462,7 @@
       "properties": {
         "target": {"$ref": "#/$defs/CaptureTarget"},
         "dir": {"$ref": "#/$defs/CaptureDirection"},
+        "look_at": {"$ref":"#/$defs/Vec3"},
         "direction": {"$ref": "#/$defs/CaptureDirection"},
         "preset": {"$ref": "#/$defs/CapturePreset"},
         "size": {"$ref": "#/$defs/CaptureSize"},
@@ -498,6 +497,7 @@
         "s": {"$ref": "#/$defs/Id"},
         "target": {"$ref": "#/$defs/CaptureTarget"},
         "dir": {"$ref": "#/$defs/CaptureDirection"},
+        "look_at": {"$ref":"#/$defs/Vec3"},
         "direction": {"$ref": "#/$defs/CaptureDirection"},
         "preset": {"$ref": "#/$defs/CapturePreset"},
         "size": {"$ref": "#/$defs/CaptureSize"},

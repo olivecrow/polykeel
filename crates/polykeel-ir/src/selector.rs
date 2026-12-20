@@ -294,7 +294,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -309,7 +313,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -325,7 +333,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -340,7 +352,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -511,4 +527,16 @@ impl Serialize for SnapshotTarget {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
     }
+}
+
+fn mask_metric<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<DistanceMetric>, D::Error> {
+    let metric = Option::<DistanceMetric>::deserialize(de)?;
+    if metric == Some(DistanceMetric::Geodesic) {
+        return Err(serde::de::Error::custom(
+            "geodesic requires soft_move.distance_metric, not a spatial mask",
+        ));
+    }
+    Ok(metric)
 }

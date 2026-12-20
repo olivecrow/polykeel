@@ -29,6 +29,16 @@ fn single_face_has_one_shared_transition_and_keeps_corner_data() -> Result<()> {
             levels: 1,
         }],
     )?;
+    // The single planar face has only its centre free. The same shared
+    // transitions, interpolated corners, flags and untouched back must survive.
+    let relaxed = mesh_edit(
+        &cube,
+        &[SmoothFaces {
+            faces: vec![0],
+            levels: 1,
+        }],
+    )?;
+    assert_eq!(result, relaxed);
     assert_eq!((result.faces.len(), result.vertices.len()), (9, 13));
     assert_eq!(
         result
@@ -72,6 +82,24 @@ fn single_face_has_one_shared_transition_and_keeps_corner_data() -> Result<()> {
                 levels: level,
             }],
         )?;
+        let relaxed = mesh_edit(
+            &cube,
+            &[SmoothFaces {
+                faces: vec![0],
+                levels: level,
+            }],
+        )?;
+        assert_eq!(relaxed.faces, m.faces);
+        assert_eq!(relaxed.uv_seams, m.uv_seams);
+        assert_eq!(relaxed.hard_edges, m.hard_edges);
+        assert_eq!(relaxed.edge_creases, m.edge_creases);
+        assert_eq!(&relaxed.vertices[..8], &cube.vertices[..]);
+        assert!(
+            relaxed
+                .to_trimesh()?
+                .check_manifold_stats()?
+                .is_closed_manifold()
+        );
         assert_eq!(m.faces.len(), 5 + 4usize.pow(level as u32));
         assert!(m.to_trimesh()?.check_manifold_stats()?.is_closed_manifold());
     }

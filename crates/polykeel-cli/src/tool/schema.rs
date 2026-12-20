@@ -75,13 +75,15 @@ pub fn describe(doc: &mut Value) {
             .map(|name| json!(name)),
     );
     doc["session"] = json!({"protocol_versions":[1],"sequential":"serve --stdio --sequential","inspect_reuse":"reused_images","load_preview":["asset","preview","out_dir"],"only":["load","query","status","cancel","close","sample_path","scatter_surface"]});
-    doc["inspection"] = json!({"targets":["vertex","edge","face","mesh"],"styles":["simple_lit","wireframe","lit_wire","textured_lit","textured_wire"],"indexed":true,"isolate":true,"cameras":"result.cameras","manifest":"captures.json"});
+    doc["inspection"] = json!({"targets":["vertex","edge","face","mesh"],"styles":["simple_lit","wireframe","lit_wire","textured_lit","textured_wire"],"indexed":true,"isolate":true,"look_at":"[x,y,z]","cameras":"result.cameras","manifest":"captures.json"});
     doc["modeling"] = json!({"index":"docs/operations.md","python":"sdk/python/polykeel.py",
 "height_stamp":{"kind":"mesh_edit","op":"height_stamp","image":"png_hex","max_bytes":8388608,"max_side":4096,"required":["target","center","direction","up","size","height","png_hex"],"optional":["falloff","midlevel"]},
-"indexed":["mesh_edit","soft_move","inspect"],"transfer_surface":["normals","materials"],"legacy_snapshot":"compile.params.legacy_snapshot"});
+"distance_metrics":["connected","euclidean","geodesic"],"geodesic":"bounded multi-source edge length","subdivide_selected":{"smooth":"faces only"},"indexed":["mesh_edit","soft_move","inspect"],"transfer_surface":["normals","materials"],"legacy_snapshot":"compile.params.legacy_snapshot"});
     doc["prefabs"] = json!({"capture_paths":true,"guide":"docs/features/nested_prefabs.md","list":"build params.list_overrides","edit":"patch params.ops","session_save":"compile format=scene","ops":["override","apply_override","revert_override","make_unique","create_variant","unpack","unpack_all","edit_group"]});
+    doc["metadata"] = json!({"parameters":"stored scene values only, no expression evaluation","material_hints":"preserved annotations"});
+    doc["scene_checks"] = json!({"penetration":{"tolerance":"positive values require closed convex parts","max_projections":50000000},"lod_deviation":{"silhouette":"binary XOR / union","size":[384,384],"requires":["max_silhouette_delta","cameras"]}});
     doc["formats"] = json!(["scene_v1", "patch_v1", "glb", "obj", "indexed", "png"]);
-    doc["asset"] = json!({"input":"inputs.asset","check":"params.review","inspect":"params.preview","guide":"docs/asset-review.md"});
+    doc["asset"] = json!({"input":"inputs.asset","check":"params.review","inspect":"params.preview","isolate":"preview.views[].isolate","focus":["part","group","face","vertex","edge"],"guide":"docs/asset-review.md"});
 }
 /// Make a missing input actionable, e.g. params.budgets needs inputs.glb.
 fn requires_input(role: &str, params: &Value, with_output: bool) -> Value {
@@ -158,7 +160,13 @@ fn preview_options() -> Value {
     let vec3 = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}});
     let size = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":8192}});
     let direction = json!({"enum":["front","back","right","left","top","bottom","iso_fr","iso_fl","iso_br","iso_bl"]});
-    let focus = object(json!({"part":text(),"group":text(),"face":count()}), &[]);
+    let mut focus = object(
+        json!({"part":text(),"group":text(),"face":count(),"vertex":count(),
+    "edge":{"type":"array","items":count(),"minItems":2,"maxItems":2,"uniqueItems":true}}),
+        &[],
+    );
+    focus["anyOf"] = json!([{"required":["part"]},{"required":["group"]},{"required":["face"]},{"required":["vertex"]},{"required":["edge"]}]);
+    focus["not"] = json!({"anyOf":[{"required":["face","vertex"]},{"required":["face","edge"]},{"required":["vertex","edge"]}]});
     let reference = object(
         json!({"path":text(),"blend":{"enum":["pair","alpha","outline","difference"]},
         "opacity":{"type":"number","minimum":0,"maximum":1}}),
@@ -166,11 +174,16 @@ fn preview_options() -> Value {
     );
     let distance = json!({"type":"number","exclusiveMinimum":0,"description":"Metres from target"});
     let fov = json!({"type":"number","exclusiveMinimum":0,"maximum":179.999999,"description":"Vertical degrees"});
-    let view = object(
+    let mut view = object(
         json!({"name":text(),"direction":{"anyOf":[direction,vec3]},"target":vec3,
-        "focus":focus,"ray_origin":vec3,"size":size,"distance":distance,"fov_deg":fov,"reference":{"anyOf":[text(),reference]}}),
+        "focus":focus,"isolate":{"type":"boolean","default":false},"context_rings":{"type":"integer","minimum":0,"maximum":32},"ray_origin":vec3,"size":size,"distance":distance,"fov_deg":fov,"reference":{"anyOf":[text(),reference]}}),
         &[],
     );
+    view["allOf"] = json!([
+        {"if":{"required":["isolate"],"properties":{"isolate":{"const":true}}},"then":{"required":["focus"]}},
+        {"if":{"required":["context_rings"],"properties":{"context_rings":{"minimum":1}}},"then":{"required":["isolate"],"properties":{"isolate":{"const":true},"focus":{"anyOf":[{"required":["face"]},{"required":["vertex"]},{"required":["edge"]}]}}}},
+        {"not":{"anyOf":[{"required":["focus","target"]},{"required":["focus","ray_origin"]},{"required":["target","ray_origin"]}]}}
+    ]);
     let map = object(
         json!({"path":text(),"channel":{"enum":["r","g","b","a"]}}),
         &["path", "channel"],
@@ -191,7 +204,7 @@ fn preview_options() -> Value {
     object(
         json!({
             "views":{"type":"array","minItems":1,"items":{"anyOf":[direction,view]}},
-            "modes":{"type":"array","minItems":1,"items":{"enum":["clay","wireframe","normal","face_normal","material"]}},
+            "modes":{"type":"array","minItems":1,"items":{"enum":["simple_lit","clay","wireframe","normal","face_normal","material"]}},
             "lights":{"type":"array","minItems":1,"items":vec3,"description":"Camera-space key directions"},
             "size":size,"target":vec3,"distance":distance,"fov_deg":fov,
             "measure_distance":{"type":"boolean"},"uv_origin":{"enum":["bottom_left","top_left"]},"materials":materials,
@@ -383,6 +396,7 @@ pub fn spec(op: &str) -> Spec {
             let positive = json!({"type":"number","exclusiveMinimum":0});
             let scene = object(
                 json!({"target":target,"views":names,
+                "look_at":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Aim at this world or local point without changing selection."},
                 "direction":{"oneOf":[{"enum":["front","back","right","left","top","bottom","iso_fr","iso_fl","iso_br","iso_bl"]},{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}]},
                 "style":{"enum":["simple_lit","wireframe","lit_wire","textured_lit","textured_wire"]},
                 "size":{"oneOf":[side,{"type":"array","items":side,"minItems":2,"maxItems":2}]},

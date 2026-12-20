@@ -206,9 +206,24 @@ fn shared_edges_only_and_independent_stops_including_material_and_seams() {
         .unwrap()
         .push(json!([10, 12, 13, 11]));
     node["face_tags"].as_array_mut().unwrap().push(json!([]));
+    doc["parts"]["strip"]["modifiers"] = json!([boundary("hard_edge", 0.5)]);
+    let mut s = scene(doc.clone());
     doc["parts"]["strip"]["modifiers"] =
         json!([boundary("hard_edge", 0.5), boundary("uv_seam", 1.5)]);
-    let mut s = scene(doc);
+    let path = std::env::temp_dir().join(format!(
+        "archived-seams-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::write(&path, doc.to_string()).unwrap();
+    let mut archive = Session::new();
+    assert!(archive.load_path(&path, false, None).is_err());
+    archive.load_legacy_path(&path, false, None).unwrap();
+    std::fs::remove_file(path).unwrap();
+    archive.build().unwrap();
     for (grow, n) in [
         (json!({"steps":0}), 1),
         (json!({"steps":1}), 2),
@@ -220,7 +235,7 @@ fn shared_edges_only_and_independent_stops_including_material_and_seams() {
         (json!({"stop_at_material":true,"stop_at_hard_edge":true}), 1),
     ] {
         let ids = query(
-            &mut s,
+            &mut archive,
             json!({"domain":"face","where":{"semantic":{"tag":"start"}},"grow":grow,
             "guard":{"expected_count":n}}),
         );

@@ -861,7 +861,19 @@ impl SceneDocument {
                 self.part(floor)?;
                 parts
             }
-            LodDeviation { part, cameras, .. } => {
+            LodDeviation {
+                part,
+                cameras,
+                max_silhouette_delta,
+                ..
+            } => {
+                if max_silhouette_delta.is_some() != cameras.is_some()
+                    || cameras.as_ref().is_some_and(|v| v.is_empty())
+                {
+                    return Err(invalid(
+                        "lod_deviation needs max_silhouette_delta and nonempty cameras together",
+                    ));
+                }
                 self.part(part)?;
                 for id in cameras.iter().flatten() {
                     lookup(&self.cameras, id, "camera")?;
@@ -1056,6 +1068,14 @@ impl ModifierDef {
                 weighted_normals: false,
                 ..
             } => return Err(invalid("zero width requires weighted normals")),
+            SoftMove { mask: Some(_), .. }
+            | SoftMove {
+                binding: Some(_), ..
+            } => {
+                return Err(invalid(
+                    "soft_move uses target and falloff. Separate mask and binding are unsupported",
+                ));
+            }
             SoftMove {
                 translation: None,
                 rotation_xyzw: None,

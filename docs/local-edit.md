@@ -2,7 +2,7 @@
 
 Use a [Python session](agent-use.md#reuse-a-session) from a source build. Check for `indexed_mesh` and `subdivide_selected` in `pk.describe()["capabilities"]`. The SDK starts the executable with `serve --stdio`.
 
-From the repository root, run `cargo build --release --locked -p polykeel-cli` and put `sdk/python` on the Python import path. In PowerShell use `$env:PYTHONPATH = (Resolve-Path sdk/python).Path` for the examples below. For a raw JSON-RPC client, see `stdio_indexed_mesh_roundtrip` in [the CLI tests](../crates/polykeel-cli/tests/cli_e2e.rs) for a complete load, query, guarded patch and save sequence.
+Use the packaged executable or run `cargo build --release --locked -p polykeel-cli` from the repository root. Put `sdk/python` on the Python import path. In PowerShell use `$env:PYTHONPATH = (Resolve-Path sdk/python).Path` for the examples below. See the [indexed mesh guide](features/indexed_mesh.md). The source checkout also includes a raw JSON-RPC sequence in `crates/polykeel-cli/tests/cli_e2e.rs` under `stdio_indexed_mesh_roundtrip`.
 
 ## Pick one face on overlapping islands
 
@@ -73,7 +73,7 @@ with PolykeelSession() as pk:
 
 ## Subdivide locally
 
-Use `subdivide_edge((a, b))`, `subdivide_face(id)` or `subdivide_selected(selector, levels=2)`. `subdivide(target=selector)` is shorthand. Each level bisects the selected edges. Selected triangles become four triangles. A polygon with four or more sides becomes one quad per corner. Later levels affect descendants of the selection. Existing vertices stay in place.
+Use `subdivide_edge((a, b))`, `subdivide_face(id)` or `subdivide_selected(selector, levels=2)`. `subdivide(target=selector)` is shorthand. Each level bisects the selected edges. Selected triangles become four triangles. A polygon with four or more sides becomes one quad per corner. Later levels affect descendants of the selection. Existing vertices stay in place by default. Enable [smooth interior subdivision](features/smooth_subdivision.md) for face targets to relax closed interior fans.
 
 Adjacent faces share each new boundary point. An unselected neighbor receives that point in its boundary loop and can gain export triangles. Only the selected region is recursively refined. The cut interpolates each side's corner data independently and preserves hard edges, seams and crease marks. Ambiguous non-manifold edges, inconsistent winding, unsupported concave fans and edits requiring external UV rebinding fail atomically. The level range is 1–10. The growth estimate for the requested cut must fit the four-million-element budget, regardless of the size of the original mesh.
 

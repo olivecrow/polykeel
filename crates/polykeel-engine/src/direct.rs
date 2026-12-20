@@ -267,10 +267,19 @@ impl Direct<'_> {
                 })
                 .collect(),
             SubdivideSelected {
-                target: t, levels, ..
+                target: t,
+                levels,
+                smooth,
+                ..
             } => {
                 let levels = *levels as usize;
-                if let Some(e) = endpoints(t)? {
+                if *smooth == Some(true) {
+                    let (d, faces) = target(t)?;
+                    if !matches!(d, Domain::Face | Domain::FaceGroup) {
+                        return Err(invalid("smooth subdivision requires a face selection"));
+                    }
+                    vec![K::SmoothFaces { faces, levels }]
+                } else if let Some(e) = endpoints(t)? {
                     vec![K::SubdivideEdges {
                         edges: vec![e],
                         levels,

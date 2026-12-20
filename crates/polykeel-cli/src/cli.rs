@@ -92,6 +92,9 @@ struct Capture {
     scene: PathBuf,
     target: String,
     direction: String,
+    /// Aim at [x,y,z] in the requested space. The subject selection is unchanged.
+    #[arg(long)]
+    look_at: Option<String>,
     #[arg(long, default_value = "quick384")]
     preset: String,
     #[arg(long,value_parser=parse_size)]
@@ -167,6 +170,11 @@ impl Capture {
             }
         }
         v.as_object_mut().unwrap().retain(|_, x| !x.is_null());
+        if let Some(point) = &self.look_at {
+            v["look_at"] = serde_json::from_str::<[f64; 3]>(point)
+                .map(|p| json!(p))
+                .map_err(|_| Error::params("look_at requires [x,y,z]"))?;
+        }
         if self.direction.starts_with('[') {
             v["direction"] = serde_json::from_str(&self.direction)?;
         }

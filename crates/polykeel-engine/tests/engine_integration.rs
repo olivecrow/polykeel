@@ -755,7 +755,6 @@ fn remaining_modifiers_toggle_back_to_control() {
     let inputs = [
         json!({"kind":"displace","amount":0.01,"frequency":2,"seed":1}),
         json!({"kind":"hard_edge"}),
-        json!({"kind":"uv_seam"}),
         json!({"kind":"qem_decimate","target_ratio":0.8}),
         json!({"kind":"projection_cage","offset":0.01}),
         json!({"kind":"mesh_edit","edits":[{"op":"tag","target":"piece/f:0","tag":"detail"}]}),

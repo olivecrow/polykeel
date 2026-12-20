@@ -17,4 +17,4 @@ for folder in ("first", "repeat"):
 
 Expect 0 then 2 for these default views on a build advertising `session.inspect_reuse`. The per-subject cache holds at most 32 images and 32 MiB of compressed pixels. PNG encoding overlaps rendering for independent views, with at most four outstanding frames and 48 MiB of queued pixels. Oversized individual frames run alone.
 
-[All features](../usage.md) · [Review an external mesh](check_asset.md) · [Render an inspection](inspect.md)
+[Isolate external triangles and markers](asset_isolation.md) · [All features](../usage.md) · [Review an external mesh](check_asset.md) · [Render an inspection](inspect.md)

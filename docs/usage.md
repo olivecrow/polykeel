@@ -19,15 +19,20 @@ The first two commands require `documentation` in discovery. They work offline w
 - [`stdin`](features/stdin.md) — Pipe a single JSON document and close the input stream.
 - [`build`](features/build.md) — Compute geometry and inspect its cost before writing a model.
 - [`check`](features/check.md) — Get a verdict on a scene, a compiled GLB or an external asset.
+- [`lod_deviation`](features/lod_deviation.md) — Compare projected variant coverage in each named camera.
+- [`penetration`](features/penetration.md) — Test a positive penetration tolerance in world metres.
 - [`patch`](features/patch.md) — Write an edited scene after a successful preview.
+- [`metadata`](features/metadata.md) — Store annotations without changing the model.
 - [`patch_preview`](features/patch_preview.md) — Find blocked changes before publishing a new scene.
 - [`inspect`](features/inspect.md) — Capture a scene selection without opening a viewer.
+- [`look_at`](features/look_at.md) — Center a camera independently of the selection.
 - [`compile`](features/compile.md) — Write GLB or OBJ and read the artifact inventory.
 
 ## Existing meshes and exchange
 
 - [`check_asset`](features/check_asset.md) — Audit a static OBJ, GLB or indexed mesh without a scene.
 - [`inspect_asset`](features/inspect_asset.md) — Compare cameras and shading modes for a saved model.
+- [`asset_isolation`](features/asset_isolation.md) — Draw a selected source part, face, edge or vertex without other surfaces.
 - [`check_glb`](features/check_glb.md) — Check a flat export against budgets and UV requirements.
 - [`uv_handoff`](features/uv_handoff.md) — Export triangulated geometry and bind a returned channel.
 - [`bake_handoff`](features/bake_handoff.md) — Deliver matching high, low and optional cage geometry.
@@ -58,6 +63,7 @@ The first two commands require `documentation` in discovery. They work offline w
 
 - [`indexed_mesh`](features/indexed_mesh.md) — Keep position and topology indexes warm across local changes.
 - [`subdivide_selected`](features/subdivide_selected.md) — Add local resolution while retaining the surrounding shape.
+- [`smooth_subdivision`](features/smooth_subdivision.md) — Relax a selected patch while fixing its perimeter.
 - [`grow_faces`](features/grow_faces.md) — Extend a seed across shared edges.
 - [`bridge_loops`](features/bridge_loops.md) — Join two open boundaries on a single mesh.
 - [`bisect`](features/bisect.md) — Keep one side of a planar cut and close the section.
@@ -74,9 +80,10 @@ The first two commands require `documentation` in discovery. They work offline w
 - [`twist`](features/twist.md) — Rotate successive cross sections about a local axis.
 - [`sample_path`](features/sample_path.md) — Place instances at equal distances or a fixed count.
 - [`scatter_surface`](features/scatter_surface.md) — Sample loaded faces with separation and a repeatable seed.
-- [`legacy_snapshot`](features/legacy_snapshot.md) — Recover a static copy of a saved UV or PBR recipe.
+- [`legacy_snapshot`](features/legacy_snapshot.md) — Recover a static copy of a saved UV or PBR recipe and inspect [legacy repeat checks](features/check_instance_phase.md).
 - [`height_stamp`](features/height_stamp.md) — Stamp a grayscale PNG on existing selected vertices.
 - [`soft_move`](features/soft_move.md) — Move a neighborhood with distance falloff.
+- [`geodesic`](features/geodesic.md) — Limit a proportional move by the shortest path along mesh edges.
 - [`transfer_surface`](features/transfer_surface.md) — Copy nearby normals and material slots while retaining positions.
 
 ## Modeling recipes

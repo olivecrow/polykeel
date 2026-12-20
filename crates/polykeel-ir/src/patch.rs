@@ -117,6 +117,8 @@ pub struct ValidateRequest {
 #[serde(deny_unknown_fields)]
 pub struct InspectRequest {
     pub target: CaptureTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<DVec3>,
     #[serde(
         default,
         deserialize_with = "wire::opt_required_names",
@@ -710,6 +712,7 @@ impl PatchRequest {
                     if *slot != TextureSlot::Albedo {
                         return Err(invalid("use inspect_asset to review existing PBR maps"));
                     }
+                    texture.require_albedo()?;
                     texture.validate()?;
                 }
                 CollapseModifiers {

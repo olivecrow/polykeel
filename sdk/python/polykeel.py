@@ -704,7 +704,7 @@ class _Modifiers:
     smooth_shading = smooth
 
     def subdivide(self, levels=1, final_levels=None, *, target=None, **options):
-        """Use target= for local linear cuts. The regular modifier applies
+        """Use target= for local cuts. Add smooth=True for interior relaxation on faces. The regular modifier applies
         Catmull-Clark with a shared topology and optional smoothing weights.
         """
         if target is not None:
@@ -764,9 +764,11 @@ class _Modifiers:
         """Mark matching faces for subsequent Sel.faces.tag(tag) queries."""
         return self.mesh_edit(dict(op="tag", target=_element("f", target), tag=tag, remove=remove), **options)
 
-    def subdivide_selected(self, target, levels=1, **options):
-        """Split only these edges or faces. Preserve the original vertex positions."""
-        return self.mesh_edit(dict(op="subdivide_selected", target=target, levels=levels), **options)
+    def subdivide_selected(self, target, levels=1, *, smooth=False, **options):
+        """Split selected edges or faces. Enable smooth for interior face vertices only."""
+        _flags(smooth)
+        return self.mesh_edit(_fields(op="subdivide_selected", target=target, levels=levels,
+                                      smooth=True if smooth else None), **options)
 
     def subdivide_edge(self, edge, levels=1, **options):
         return self.subdivide_selected(_element("e", edge), levels, **options)
@@ -797,10 +799,6 @@ class _Modifiers:
     def hard_edges(self, selector=None, **options):
         """Mark edges before computing normals. Omit the selector for all edges."""
         return self._modifier("hard_edge", None, options, selector=selector)
-
-    def uv_seams(self, selector, **options):
-        """Mark selected seams without unwrapping or modifying a UV channel."""
-        return self._modifier("uv_seam", None, options, selector=selector)
 
     def weighted_normals(self, **options):
         """Compute weighted corner normals without beveling."""
@@ -1097,7 +1095,7 @@ class Edit(_Modifiers):
             if check is not None:
                 return self.pk.check(**_validation(check), **options)
             raise ValueError("empty edit")
-        capture_keys = {"target", "direction", "preset", "style", "size", "isolate", "hide",
+        capture_keys = {"target", "look_at", "direction", "preset", "style", "size", "isolate", "hide",
                         "wire_color", "wire_width", "distance", "projection", "fov_deg", "refs"}
         if self._tuples and (not see or see.keys() <= capture_keys):
             request = _fields(s=self.scene_id, r=self.base_revision, id=self.operation_id,

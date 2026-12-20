@@ -1,0 +1,32 @@
+{
+  "interface_version": 1,
+  "request_id": "smooth",
+  "inputs": {
+    "scene": "scene.json"
+  },
+  "params": {
+    "ops": [
+      {
+        "op": "insert_modifier",
+        "part": "a",
+        "modifier": {
+          "kind": "mesh_edit",
+          "id": "relax",
+          "enabled": true,
+          "edits": [
+            {
+              "op": "subdivide_selected",
+              "target": {
+                "domain": "face",
+                "where": {"geometric":{"kind":"all"}}
+              },
+              "levels": 1,
+              "smooth": true
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "output_dir": "out-smooth"
+}

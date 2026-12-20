@@ -1596,6 +1596,8 @@ pub enum MeshEdit {
     },
     SubdivideSelected {
         target: EditTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        smooth: Option<bool>,
         #[serde(deserialize_with = "wire::count")]
         levels: u32,
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
@@ -1976,8 +1978,10 @@ modifiers! {
 impl ModifierDef {
     /// Old documents can still be decoded for snapshot export. No patch can add these.
     pub fn legacy_surface(&self) -> bool {
-        matches!(self, Self::UvProject { .. } | Self::UvTransform { .. })
-            || matches!(self, Self::TransferSurface {uv_channels,..} if !uv_channels.is_empty())
+        matches!(
+            self,
+            Self::UvSeam { .. } | Self::UvProject { .. } | Self::UvTransform { .. }
+        ) || matches!(self, Self::TransferSurface {uv_channels,..} if !uv_channels.is_empty())
     }
 }
 
@@ -1999,11 +2003,40 @@ impl SceneDocument {
                 || m.textures.keys().any(|slot| *slot != TextureSlot::Albedo)
         }) {
             return Err(crate::invalid(
-                "Legacy UV recipe or PBR factors. Use compile with params.legacy_snapshot=true to archive a GLB. Use external UV attachments and slot colors for new work.",
+                "Legacy UV recipe (including uv_seam) or PBR factors. Use compile with params.legacy_snapshot=true to archive a GLB. Use external UV attachments and slot colors for new work.",
             ));
+        }
+        for m in self.materials.values() {
+            if m.vertex_tint.is_some() {
+                return Err(crate::invalid(
+                    "vertex_tint is unsupported. Keep existing colors or use legacy_snapshot",
+                ));
+            }
+            if m.preview_tile_size.is_some() && m.preview_projection.is_none() {
+                return Err(crate::invalid(
+                    "preview_tile_size requires preview_projection",
+                ));
+            }
+            for binding in m.textures.values() {
+                binding.require_albedo()?;
+            }
         }
         for child in self.references.values().filter_map(|r| r.local.as_deref()) {
             child.require_modeling_scope()?;
+        }
+        Ok(())
+    }
+}
+
+impl TextureBinding {
+    pub(crate) fn require_albedo(&self) -> Result<(), PolykeelError> {
+        if self.normal_convention.is_some()
+            || self.channel_select.is_some()
+            || self.color_space == Some(ColorSpace::Linear)
+        {
+            return Err(crate::invalid(
+                "albedo uses sRGB. Linear color_space, normal_convention and channel_select are unsupported. Use legacy_snapshot for older scenes",
+            ));
         }
         Ok(())
     }

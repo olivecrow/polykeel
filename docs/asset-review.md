@@ -115,3 +115,5 @@ Run `python examples/asset-review/model.py out/samples` with [the SDK](../sdk/py
 ## Scope
 
 The implemented checks are geometry and display checks. Atlas overlap, bake padding, renderer-specific tangent agreement and design-specific dimensional acceptance need separate validation. Automatic image registration, certified hidden-face removal and automatic repair are outside this interface.
+
+For source triangle subsets and point or edge markers see [isolation](features/asset_isolation.md). Use [the two-plate example](../examples/selection-review/isolate.json) to compare simple lighting with wireframe.

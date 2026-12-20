@@ -6,6 +6,8 @@ Run `polykeel describe --json` once per build. Check `version`, `sdk_revision`, 
 
 ## Scope of this development build
 
+See [selection and check examples](examples/selection-review/README.md) for geodesic moves, smooth local subdivision, camera aim, isolated external inspection and measured thresholds. Check the corresponding feature flags before using them.
+
 Use static geometry, normals, selection, placement and inspection. Use [existing UVs or optional exchange](docs/exchange.md). New scenes accept slot colors and existing albedo bindings. For old UV and PBR recipes use [read-only recovery](docs/features/legacy_snapshot.md). With `height_stamp` and `soft_move` in discovery, [edit a selected surface](examples/relief/README.md). Use [inspect](docs/features/inspect.md) for scene or indexed captures. These features require this development pair.
 
 ## Check and view a saved mesh

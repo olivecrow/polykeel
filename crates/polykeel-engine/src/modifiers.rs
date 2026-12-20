@@ -10,6 +10,13 @@ pub(crate) fn fall_curve(c: FalloffCurve) -> k::Falloff {
         FalloffCurve::Constant => k::Falloff::Constant,
     }
 }
+pub(crate) fn distance_mode(metric: DistanceMetric) -> k::DistanceMode {
+    match metric {
+        DistanceMetric::Euclidean => k::DistanceMode::Euclidean,
+        DistanceMetric::Connected => k::DistanceMode::Connected,
+        DistanceMetric::Geodesic => k::DistanceMode::Geodesic,
+    }
+}
 pub fn falloff(mask: &SpatialMask, t: Transform3) -> Result<k::SpatialFalloffMask> {
     use SpatialMask::*;
     let (Sphere {
@@ -76,14 +83,7 @@ pub fn falloff(mask: &SpatialMask, t: Transform3) -> Result<k::SpatialFalloffMas
         shape,
         falloff: *falloff * scale,
         curve: fall_curve(*curve),
-        distance: if matches!(
-            distance_metric,
-            Some(DistanceMetric::Connected | DistanceMetric::Geodesic)
-        ) {
-            k::DistanceMode::Connected
-        } else {
-            k::DistanceMode::Euclidean
-        },
+        distance: distance_mode(distance_metric.unwrap_or(DistanceMetric::Euclidean)),
         invert: invert.unwrap_or(false),
         strength: 1.,
         preserve: BTreeSet::new(),
@@ -951,6 +951,11 @@ impl Stack<'_> {
             } => {
                 let (d, ids) = self.target(m, target)?;
                 let seeds = vertices(m, d, &ids)?.into_iter().collect::<Vec<_>>();
+                let placement = if *distance_metric == DistanceMetric::Geodesic {
+                    self.transform
+                } else {
+                    self.part.transform
+                };
                 let pivot = pivot
                     .map(|v| {
                         if *space == Some(Space::World) {
@@ -970,11 +975,11 @@ impl Stack<'_> {
                 let mut delta = translation.unwrap_or_default();
                 let mut rot = rotation_xyzw.unwrap_or(DQuat::IDENTITY);
                 if *space == Some(Space::World) {
-                    let t = self.part.transform;
+                    let t = placement;
                     delta = t.matrix()?.inverse().transform_vector3(delta);
                     rot = t.rotation.inverse() * rot * t.rotation;
                 }
-                m.mesh = k::soft_move_masked(
+                m.mesh = k::soft_move_scaled(
                     m,
                     &seeds,
                     delta,
@@ -988,14 +993,15 @@ impl Stack<'_> {
                         },
                         falloff: *falloff,
                         curve: fall_curve(*curve),
-                        distance: if *distance_metric == DistanceMetric::Euclidean {
-                            k::DistanceMode::Euclidean
-                        } else {
-                            k::DistanceMode::Connected
-                        },
+                        distance: distance_mode(*distance_metric),
                         invert: false,
                         strength: strength.unwrap_or(1.),
                         preserve: locks(preserve)?,
+                    },
+                    if *space == Some(Space::World) {
+                        self.transform.scale
+                    } else {
+                        DVec3::ONE
                     },
                 )?;
             }

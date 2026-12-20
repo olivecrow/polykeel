@@ -1,6 +1,6 @@
 //! Compact v1 tuples expand once into the same operations accepted by a full patch.
 use crate::{Extensions, invalid, patch::*, scene::*, selector::*, wire};
-use polykeel_core::{NodeId, PolykeelError, Revision};
+use polykeel_core::{DVec3, NodeId, PolykeelError, Revision};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::{Value, json};
 use std::{
@@ -60,6 +60,8 @@ pub struct CompactCaptureRequest {
     )]
     pub s: Option<String>,
     pub target: CaptureTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<DVec3>,
     #[serde(alias = "dir")]
     pub direction: CaptureDirection,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,6 +153,7 @@ pub fn lower_compact_capture(
     }
     let inspect = InspectRequest {
         target: c.target.clone(),
+        look_at: c.look_at,
         direction: Some(c.direction.clone()),
         preset: Some(c.preset.unwrap_or(CapturePreset::Quick384)),
         style: c.style,

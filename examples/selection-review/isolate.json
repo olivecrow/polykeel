@@ -1,0 +1,57 @@
+{
+  "interface_version": 1,
+  "request_id": "isolate",
+  "inputs": {
+    "asset": "plates.obj"
+  },
+  "params": {
+    "preview": {
+      "views": [
+        {
+          "direction": "iso_fr",
+          "focus": {
+            "part": "rear"
+          },
+          "isolate": true,
+          "context_rings": 0
+        },
+        {
+          "direction": "iso_fr",
+          "focus": {
+            "face": 0
+          },
+          "isolate": true,
+          "context_rings": 0
+        },
+        {
+          "direction": "iso_fr",
+          "focus": {
+            "edge": [
+              0,
+              1
+            ]
+          },
+          "isolate": true,
+          "context_rings": 1
+        },
+        {
+          "direction": "iso_fr",
+          "focus": {
+            "vertex": 0
+          },
+          "isolate": true,
+          "context_rings": 1
+        }
+      ],
+      "modes": [
+        "simple_lit",
+        "wireframe"
+      ],
+      "size": [
+        256,
+        256
+      ]
+    }
+  },
+  "output_dir": "out-isolate"
+}
