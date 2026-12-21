@@ -2,7 +2,7 @@
 
 **Development · SDK revision 2 · Keel v1** · Headless Rust modeler · JSON CLI & Python · MIT
 
-[Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [All features](docs/usage.md) · [Agent quick start](AGENT.md) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md) · [Benchmarks](#benchmarks)
+[Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [All features](docs/usage.md) · [Agent quick start](AGENTS.md#quick-start) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md) · [Benchmarks](#benchmarks)
 
 Describe a model in JSON, change one part, check the geometry and export a GLB or OBJ. An agent can work by part ID and read the results without opening an editor. The same scene drives the model, inspection images and geometry handoff.
 
@@ -86,7 +86,7 @@ Use a [source build](#build-the-lamp) for the following Python recipes. Check `f
 | [Plaza](examples/world-composition/README.md) | Assemble three independent buildings using relative references. |
 | [Organic blend](examples/organic-blend/scene.json) | Explore a sandstone form and its local material projection. |
 
-For short machine-readable replies, use [one-shot JSON jobs](AGENT.md). For incremental edits, keep one `serve --stdio` process with the [Python SDK](sdk/python/polykeel.py) or speak JSON-RPC directly. See the [agent guide](docs/agent-use.md), [schemas](schemas/v1/) and [mesh exchange contract](docs/exchange.md).
+For short machine-readable replies, use [one-shot JSON jobs](AGENTS.md#quick-start). For incremental edits, keep one `serve --stdio` process with the [Python SDK](sdk/python/polykeel.py) or speak JSON-RPC directly. See the [agent guide](docs/agent-use.md), [schemas](schemas/v1/) and [mesh exchange contract](docs/exchange.md).
 
 ## Benchmarks
 

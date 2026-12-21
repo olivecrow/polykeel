@@ -6,7 +6,7 @@ Choose [modeling operations](operations.md) by intent. Only the job names below 
 
 ## Compact JSON jobs
 
-Start with the [short agent guide](../AGENT.md). Run `polykeel <op> --request job.json --json`. Use `-` for one UTF-8 document on stdin followed by EOF. Paths resolve from the job file or the working directory for stdin. Nested files own their paths. Inspect `polykeel describe <op> --schema --json` only when needed.
+Start with the [short agent guide](../AGENTS.md#quick-start). Run `polykeel <op> --request job.json --json`. Use `-` for one UTF-8 document on stdin followed by EOF. Paths resolve from the job file or the working directory for stdin. Nested files own their paths. Inspect `polykeel describe <op> --schema --json` only when needed.
 
 Use [asset review](asset-review.md) for `inputs.asset` with `check` or `inspect`. This path accepts static external meshes and requires no scene. Supply `inputs.scene` for scene jobs. The [file check](../examples/file-check/README.md) accepts `inputs.glb` alone or with a scene. Use a new `output_dir` for writes. Follow paths in `artifacts` relative to that directory. The complete list is in `keel_result.json`. If a process ends without a valid reply, check the manifest before retrying.
 

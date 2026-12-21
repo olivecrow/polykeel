@@ -10,7 +10,7 @@ polykeel describe check --schema --json
 
 The first two commands require `documentation` in discovery. They work offline with just the binary. The third returns the request and result schemas.
 
-[Quick start](../AGENT.md) · [Build and download](../README.md) · [Modeling recipes](operations.md) · [Session examples](agent-use.md)
+[Quick start](../AGENTS.md#quick-start) · [Build and download](../README.md) · [Modeling recipes](operations.md) · [Session examples](agent-use.md)
 
 ## Terminal jobs
 

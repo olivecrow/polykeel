@@ -58,7 +58,7 @@ class AssetReview(FileCase):
 
     def test_packaged_pair_and_published_guide_contract(self):
         info = pk.describe()
-        guide = (ROOT/"AGENT.md").read_text(encoding="utf8")
+        guide = (ROOT/"AGENTS.md").read_text(encoding="utf8")
         for name in (pk.__version__, "check_asset", "inspect_asset", "sdk_revision",
                      f"SDK revision {chr(96)}{pk.SDK_REVISION}{chr(96)}"):
             self.assertIn(name, guide)

@@ -111,7 +111,7 @@ class Guides(FileCase):
                 any(feature in line and call in line for line in index.splitlines()), feature
             )
         shutil.copytree(ROOT / "examples/desk-lamp", self.out / "examples/desk-lamp")
-        (job,) = blocks("AGENT.md", "json")
+        (job,) = blocks("AGENTS.md", "json")
         (self.out / "lamp.json").write_text(job, encoding="utf-8")
         reply = json.loads(
             self.run_local([self.pk.exe_path, "check", "--request", "lamp.json", "--json"])
@@ -234,7 +234,7 @@ class Guides(FileCase):
     def test_relative_links_in_modeling_guides(self):
         guides = [
             ROOT / "README.md",
-            ROOT / "AGENT.md",
+            ROOT / "AGENTS.md",
             *(ROOT / "docs").rglob("*.md"),
             *(ROOT / "examples").glob("*/README.md"),
         ]
