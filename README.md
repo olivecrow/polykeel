@@ -90,14 +90,13 @@ For short machine-readable replies, use [one-shot JSON jobs](AGENTS.md#quick-sta
 
 ## Benchmarks
 
-On a mesh with **20,480,001 triangles**, the PolyKeel core took **2.284 ms** for 1,188 edits and queries after warm-up. Capturing 12 views of a different, 120,008-triangle shield took **501 ms** from launch to exit. The full modeling study also counted time spent planning, writing code and reviewing the asset.
+**Development `df22d70` · SDK revision 2.** On a 20,480,001-triangle mesh, PolyKeel completed 1,188 warm edits and queries in **2.562 ms**. A separate process loaded a 120,008-triangle shield and saved 12 views in **456 ms**.
 
-![Warm edits in ms, PolyKeel 2.284, Three.js 5.326, Blender 3.569. Twelve views in ms, PolyKeel 501.01, Three.js 1,903.64, Blender 6,128.98. Blender finished the gate first.](docs/benchmarks.svg)
+![Warm operations in ms, PolyKeel 2.562, Three.js 4.911, Blender 4.727. Twelve PNGs in ms, PolyKeel 455.92, Three.js 1,449.54, Blender 4,004.88. Python OBJ review in ms, PolyKeel SDK 61.36 and Trimesh 245.57.](docs/benchmarks.svg)
 
-- [Loaded geometry](benchmarks/performance.md#indexed-geometry) covers 12 operations × 99 samples, excluding the first call per operation, preparation and SDK transport. Some individual edits were faster in BMesh or Three.js.
-- [Capture to disk](benchmarks/performance.md#capture-to-disk) includes import, rendering and PNG writes. The cameras matched. Lighting, antialiasing and process lifetimes differed.
+[Measurements and checks](benchmarks/performance.md#sdk-2-comparison) · Edit and capture medians from three runs per tool on Windows 11, Ryzen 5 5600X and RTX 3070. Editing times exclude setup and SDK transport. Capture includes launch, OBJ import, all PNG writes and exit. Cameras matched across renderers. Lighting and antialiasing differed.
 
-The first two panels use the archived PolyKeel 0.1.0 study with SDK revision 1, Three.js and Blender on Windows 11, Ryzen 5 5600X and RTX 3070. [Trial counts, commands and build hashes](benchmarks/performance.md) document that snapshot. The production study below used an earlier build.
+[Python OBJ review](benchmarks/performance.md#python-obj-review) took **61.36 ms** with the PolyKeel SDK and **245.57 ms** with Trimesh 5.2.5. Both returned the same 64 faces from the geometry-only shield. These six-run medians exclude imports and process launch.
 
 ## A modeling case study
 

@@ -1,5 +1,67 @@
 # Development performance measurements
 
+## SDK 2 comparison
+
+20 December 2026 UTC · Windows 11 x64 · Ryzen 5 5600X · RTX 3070 · PolyKeel `df22d70`, SDK 2 · Three.js r187 · Blender 5.3.1. The locked release profile was built locally on `development`. Only documentation and guide tests changed after checkout. These measurements supersede the SDK 1 comparisons below for the two workloads repeated here.
+
+### Loaded mesh
+
+Use the [fixture and drivers](local_edit/README.md#repeat-the-measurements) with grid size 3200. Rotate process order across three runs per tool. The base order was Rust, Node and Blender. Each occupied each position once. All began with 20,480,001 triangles and ended with 10,246,709 vertices and 20,479,901 triangles. SDK transport, UI, export and preparation are excluded from edit totals.
+
+| Driver | Preparation in seconds, three runs | All 1,200 calls, median ms | Warm calls in ms, three runs | Warm median ms |
+| --- | ---: | ---: | ---: | ---: |
+| PolyKeel | 1.0874 / 1.0118 / 1.1683 | 2.727 | 2.3034 / 2.5621 / 3.0713 | **2.562** |
+| Three.js | 1.8543 / 1.9409 / 1.7537 | 7.070 | 4.7061 / 4.9111 / 5.5089 | **4.911** |
+| Blender | 53.3305 / 52.2443 / 51.5232 | 1933.107 | 4.836 / 3.8392 / 4.7267 | **4.727** |
+
+The 12 common operations each have 100 samples. Sum their measured times within each process before taking the median. The warm series discards the first call of **each** operation for every driver, leaving 1,188 calls. The full series retains the initial BMesh indexing cost. Three.js uses preallocated buffers with application-provided adjacency. Blender uses resolved handles. PolyKeel preserves stable IDs. Totals do not rank every operation.
+
+### Twelve shield views
+
+Each process loaded the [same shield OBJ](../docs/measurements.md#standalone-asset-review), wrote all 12 PNGs to a fresh folder and exited. One warm-up per renderer preceded three measured runs in rotating order. All 144 files decoded at the requested sizes and had varying pixels. File system and driver caches remained available.
+
+| Renderer | Warm-up ms | Three runs in ms | Median ms |
+| --- | ---: | ---: | ---: |
+| PolyKeel | 868.43 | 455.92 / 414.64 / 465.04 | **455.92** |
+| Three.js | 1676.46 | 1449.54 / 1460.84 / 1432.37 | **1449.54** |
+| Blender | 4218.53 | 4147.96 / 4004.88 / 3667.6 | **4004.88** |
+
+PolyKeel used one `inspect` call with clay shading and Vulkan. Three.js used Chrome with ANGLE D3D11, OBJLoader, antialiasing, a local file server and canvas PNG export. Blender ran Workbench in a fresh background process with factory settings, studio lighting and FXAA. Browser timing includes startup through close, excluding the controller and local server startup. These measure time to obtain inspection images. They do not establish identical image quality.
+
+Use a Y-up, +Z front asset, a perspective camera and a 50° vertical field of view except where specified. Target the origin unless listed. In degrees, the eye direction is `(sin(azimuth) cos(elevation), sin(elevation), cos(azimuth) cos(elevation))`. Multiply by distance and add the target. Camera positions and FOVs were checked against the PolyKeel manifest.
+
+| Size | Azimuth / elevation / distance in mm | Target in mm | Vertical FOV |
+| --- | --- | --- | --- |
+| 1920 × 1080 | 0/0/755, 55/8/815, 180/0/675, 90/0/840, 137/12/785, −46/−6/795, 25/25/790, 205/25/790 | Origin | 50° |
+| 1920 × 1080 | 180/0/550 | −119, 25, −47 | 50° |
+| 1300 × 1000 | 0/0/550 | −140, 110, 33 | 18° |
+| 1150 × 850 | 163/−12/550 | 73, 60, −37 | 11° |
+| 1400 × 1040 | 48/7/705 | 0, 0, 60 | 16° |
+
+The executable SHA-256 was `9085ac2997793e9e5d0649765355fc7789bc5dc07fea7d4d475619967ba2ae70`. The SDK SHA-256 was `4327cf9d2d9259456aec3da14ead6c3522b40b771bd6614b6b2eba707346fbcd`.
+
+### Python OBJ review
+
+Both Python callers loaded a geometry-only copy of the shield and returned 64 source triangles as nested lists. All 192 vertex positions matched the OBJ exactly in every round. This tests file input and a small geometry query. It does not measure editing or rendering.
+
+| Python 3.11.9 · NumPy 2.4.6 | Warm-up ms | Six measured calls in ms | Median ms |
+| --- | ---: | ---: | ---: |
+| PolyKeel SDK 2 | 69.22 | 51.27 / 77.04 / 64.07 / 56.61 / 60.81 / 61.91 | 61.36 |
+| Trimesh 5.2.5 | 278.04 | 281.14 / 269.23 / 239.18 / 224.73 / 225.46 / 251.95 | 245.57 |
+
+Keep the original 60,018 `v` lines and the 120,008 `f` lines in order. Retain only the position index before each slash. Use LF and single spaces in faces. The resulting OBJ SHA-256 was `13d4d75ba79392919c09d1a6d9fa0874fca5d4aaed55532d1d1a3bf2b9b08481`. Select IDs with `np.linspace(0, 120007, 64, dtype=np.int64).tolist()`. Alternate order across six rounds, with a new load per round. Imports and opening each new session are outside the timer. The SDK time includes stdio, source metadata and conversion to lists.
+
+```python
+# Time each block separately with time.perf_counter().
+session.load_asset(str(path))
+positions = [f["positions"] for f in session.asset_faces(*ids)]
+
+mesh = trimesh.load_mesh(path, process=False, maintain_order=True, skip_materials=True)
+positions = mesh.vertices[mesh.faces[ids]].tolist()
+```
+
+## SDK 1 archive
+
 Windows 11 x64, Ryzen 5 5600X, 64 GiB RAM, RTX 3070, 2026-12-20. These numbers describe one machine running other applications. A new process can still benefit from filesystem and driver caches. “Current” in these tables refers to the locked, optimized PolyKeel 0.1.0 build with SDK revision 1 used in this study. Later builds have separate results. No release is implied. macOS, Linux and other adapters were not timed.
 
 ## Which path to use
