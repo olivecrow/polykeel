@@ -66,6 +66,7 @@ pub(super) struct Facts {
     pub contacts: Vec<lint::Hit>,
     pub interior: Vec<lint::Hit>,
     pub hidden: Option<Vec<usize>>,
+    pub visibility: Option<visibility::Measurement>,
 }
 
 struct Labels {
@@ -452,6 +453,7 @@ impl Facts {
             interior: vec![],
             gap: None,
             hidden: None,
+            visibility: None,
         })
     }
 

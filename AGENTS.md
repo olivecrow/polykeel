@@ -10,7 +10,9 @@ Run `polykeel describe --json` once per build. Check `version`, `sdk_revision`, 
 
 See [selection and check examples](examples/selection-review/README.md) for geodesic moves, smooth local subdivision, camera aim, isolated external inspection and measured thresholds. Check the corresponding feature flags before using them.
 
-Use static geometry, normals, selection, placement and inspection. Use [existing UVs or optional exchange](docs/exchange.md). New scenes accept slot colors and existing albedo bindings. For old UV and PBR recipes use [read-only recovery](docs/features/legacy_snapshot.md). With `height_stamp` and `soft_move` in discovery, [edit a selected surface](examples/relief/README.md). Use [inspect](docs/features/inspect.md) for scene or indexed captures. These features require this development pair.
+Use [modeling operations](docs/operations.md#build-only-the-unique-shape) on one representative part first. Try `Geo.box`, `Geo.extrude`, `Geo.loft` or `Geo.sweep` and placements for repeats. Use `Geo.poly_build` for explicit topology such as nonplanar rings. Compare exported parts, primitive counts and shape before repeating. Avoid one mesh per small detail.
+
+Use [existing UVs or exchange](docs/exchange.md) and existing albedo for inspection. Keep old UV and PBR recipes in [read-only recovery](docs/features/legacy_snapshot.md). See [surface edits](examples/relief/README.md) and [scene or indexed captures](docs/features/inspect.md).
 
 ### Check and view a saved mesh
 
@@ -27,7 +29,7 @@ with PolykeelSession() as pk:
     pk.inspect_asset("views", views=["front", "iso_fr"], modes=["clay", "wireframe"])
 ```
 
-[Declare expected shells and joint bounds, inspect specific faces or compare materials](docs/asset-review.md). Preserve strict defaults until the design explains a finding. Use `check_glb(path)` for the [flat export contract](examples/file-check/README.md).
+Run [assembly checks](docs/asset-review.md#specify-assembly-intent) before accepting geometry. Bound intentional contacts by design. Treat hidden faces as candidates. For a photo match try [camera, reference overlay and comparison](docs/asset-review.md#preview-and-compare) before custom rendering. Inspect saved framing, dimensions and warnings. Confirm embedded materials in the target viewer. `check_glb(path)` checks only the [flat export contract](examples/file-check/README.md).
 
 ### Reuse a scene
 
@@ -43,7 +45,7 @@ Save `lamp.json` at the package root. Run `polykeel check --request lamp.json --
 
 Require exit 0 and `passed:true`. Exit 3 means failed checks or a rejected edit, 2 means fix the request, 1 means execution failed. Read `error.code` or `diagnostics`. Use `patch` with `dry_run:true`, check `would_apply` and group related edits. [Modeling calls](docs/operations.md) · [Local edits](docs/local-edit.md) · [Session protocol](docs/agent-use.md#reuse-a-session)
 
-For a bake receiver, export the final triangulated LOD0. Preserve part IDs, pivots, material indices, UV corners and split normals. Check the exported file and record its revision and tangent convention. Keep any projection sources separate.
+Keep editable parts and their source IDs. Prepare the runtime grouping before freezing a triangulated receiver. Verify pivots, slots, split normals and corner order on that revision. Test [UV handoff and attachment](docs/exchange.md) before writing converters. Keep projection sources separate.
 
 ## Shared rules for WorldYard and the Keel tools
 
@@ -55,7 +57,7 @@ For a bake receiver, export the final triangulated LOD0. Preserve part IDs, pivo
 6. **Document each feature.** Give each operation or capability its own task guide, a short example, prerequisites, expected result and checks. Maintain a separate categorized index, links to related features and a path back. Keep discovery, embedded guides, examples and packaged files in sync. Check links and examples after changes.
 7. **Distribute without an installer.** Document a terminal download, verification and first use from a clean directory. Publish portable Keel archives with checksums per supported target. Keep WorldYard installable by copying the skill from an authorized checkout. Require no project-specific path or global installation.
 8. **Keep all four independent.** No sibling checkout, binary, private guide, engine or running service is a required dependency. Test standalone jobs with neutral inputs. Keep file exchange optional. Without PolyKeel, WorldYard can model with Blender (including external Blender MCP), Three.js or another modeler. Without BakeKeel use a capable baker such as TextureCraft or Substance Painter. Without UVKeel use Blender, Three.js with suitable UV tooling or another UV author. Verify the same deliverables and disclose missing coverage.
-9. **Keep WorldYard development current.** When a Keel capability, interface, packaging or limitation changes, update the corresponding WorldYard `development` discovery and workflow guidance alongside it. Compare actual build discovery and examples, including pending changes. Distinguish development-only functionality from verified releases. Keep private material out of public repositories. If the private checkout is unavailable, record the precise follow-up without blocking standalone use.
+9. **Use current development builds.** For WorldYard and Keel development, examples and integration tests, use each selected tool’s latest local `development` tree, including pending edits, additions and removals. Rebuild changed inputs and verify the binary, matching SDK where applicable and `describe --json`. Honor explicit pins and preserve active jobs. Report unavailable builds instead of silently using a release. Keep WorldYard guidance in sync and release evidence separate. Never publish private material.
 
 ## Working in PolyKeel
 

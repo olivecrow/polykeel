@@ -44,6 +44,8 @@ pub struct Options {
     require_normals: bool,
     require_uv: bool,
     pub(super) hidden_candidates: bool,
+    #[serde(deserialize_with = "visibility::Settings::read")]
+    pub(super) visibility: Option<visibility::Settings>,
     pub(super) z_fighting_distance: f64,
 }
 
@@ -55,6 +57,7 @@ impl Default for Options {
             require_normals: false,
             require_uv: false,
             hidden_candidates: false,
+            visibility: None,
             z_fighting_distance: 0.00005,
         }
     }
@@ -331,9 +334,22 @@ pub(super) fn report(asset: &Asset, options: &Options, details: bool) -> Result<
         issues.insert("MISSING_UV", f.missing_uv.clone());
     }
     contacts(asset, f, options, &mut issues, &mut out, details)?;
-    if options.hidden_candidates
-        && let Some(candidates) = &f.hidden
-    {
+    let rays = if options.hidden_candidates {
+        f.hidden.as_deref()
+    } else {
+        None
+    };
+    let raster = if options.visibility.is_some() {
+        Some(
+            f.visibility
+                .as_ref()
+                .ok_or_else(|| invalid("missing visibility measurement"))?
+                .report(rays, details, &mut out),
+        )
+    } else {
+        None
+    };
+    if let Some(candidates) = raster.as_deref().or(rays) {
         out["hidden_candidates"] = json!(candidates.len());
         if let Some(&i) = candidates.first() {
             issues.entry("HIDDEN_CANDIDATE").or_default().record(

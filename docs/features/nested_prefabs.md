@@ -2,7 +2,7 @@
 
 Reuse a scene by reference. Edit one placement or promote selected changes to a shared source.
 
-Use a development binary advertising `nested_prefabs`. The authoring format is Scene v1. GLB and OBJ export evaluated placements. Keep the scene files for editing. No service or engine is required. References, variants, overrides and groups apply to static model parts only. Keep gameplay components, scripts, animation and engine serialization in the consuming application.
+Use a binary advertising `nested_prefabs`. The authoring format is Scene v1. GLB and OBJ export evaluated placements. Keep the scene files for editing. No service or engine is required. References, variants, overrides and groups apply to static model parts only. Keep gameplay components, scripts, animation and engine serialization in the consuming application.
 
 ## One terminal job
 

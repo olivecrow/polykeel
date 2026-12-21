@@ -31,6 +31,9 @@ The first two commands require `documentation` in discovery. They work offline w
 ## Existing meshes and exchange
 
 - [`check_asset`](features/check_asset.md) — Audit a static OBJ, GLB or indexed mesh without a scene.
+- [`automatic_visibility`](features/automatic_visibility.md) — Choose one precision level to place cameras and review hidden faces.
+- [`face_visibility`](features/face_visibility.md) — Find unseen triangles using exterior cameras and point probes.
+- [`visibility_sampling`](features/visibility_sampling.md) — Check small faces with perspective tiles, orbits and connected interior cameras.
 - [`inspect_asset`](features/inspect_asset.md) — Compare cameras and shading modes for a saved model.
 - [`asset_isolation`](features/asset_isolation.md) — Draw a selected source part, face, edge or vertex without other surfaces.
 - [`check_glb`](features/check_glb.md) — Check a flat export against budgets and UV requirements.

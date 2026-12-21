@@ -1,0 +1,15 @@
+{
+  "interface_version": 1,
+  "request_id": "visibility-sampling",
+  "inputs": {"asset": "fixture.json"},
+  "params": {"review": {
+    "expected_components": [["body"], ["tip"]],
+    "allowed_contacts": [{"groups":["body", "tip"],"required":true,"bounds":{"min":[0.19,0.19,0.19],"max":[0.61,0.61,0.61]}}],
+    "visibility": {
+      "preset":"fast", "resolution":128, "projection":"both", "fov_degrees":60,
+      "tiles":{},
+      "auto_points":{"seeds":[[0.1,0.1,0.1]], "limit":4},
+      "orbits":[{"target":[0.5,0.5,0.5],"distance_m":2,"angles":[[0,10],[90,10]]}]
+    }
+  }}
+}

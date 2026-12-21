@@ -7,6 +7,7 @@ mod overlay;
 mod pipeline;
 pub mod scene;
 mod texture;
+pub mod visibility;
 
 pub use config::*;
 pub use gpu::{CaptureResult, FramePixels, HeadlessRenderer};

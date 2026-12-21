@@ -9,6 +9,7 @@ use std::collections::HashMap;
 mod facts;
 mod policy;
 mod preview;
+mod visibility;
 use facts::Facts;
 pub use policy::Options;
 pub use preview::{Captures, Preview};
@@ -268,11 +269,17 @@ impl Session {
             .asset
             .as_mut()
             .ok_or_else(|| invalid("load an asset first"))?;
+        if let Some(settings) = &options.visibility {
+            settings.validate()?;
+        }
         if asset.facts.is_none() {
             asset.facts = Some(Facts::measure(asset)?);
         }
         let facts = asset.facts.as_mut().unwrap();
         facts.spatial(options)?;
+        if let Some(settings) = &options.visibility {
+            settings.measure(facts, &mut self.renderer)?;
+        }
         policy::report(asset, options, details)
     }
 }

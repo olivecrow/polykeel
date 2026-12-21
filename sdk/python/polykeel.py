@@ -119,6 +119,17 @@ def check_asset(path, *, output_dir=None, exe_path=None, **review):
     return dict(response["result"], passed=response["passed"], findings=response["diagnostics"])
 
 
+def review_hidden_faces(path, precision="standard", *, exe_path=None):
+    """Find camera positions and review unseen triangles of one OBJ, GLB or indexed asset.
+
+    Choose fast, standard or precise. Read candidate_faces and
+    visibility.sampling.auto_points.points. No changes to the source.
+    """
+    with PolykeelSession(exe_path=exe_path) as session:
+        session.load_asset(path)
+        return session.review_hidden_faces(precision)
+
+
 def inspect_asset(path, output_dir, *, exe_path=None, **preview):
     """Capture one asset and optional comparison variants. Return paths and camera manifest."""
     response = _job("inspect", {"asset": path}, {"preview": preview}, output_dir, exe_path)
@@ -344,8 +355,27 @@ class PolykeelSession:
         return self._load(replace, base_revision, asset=source)
 
     def check_asset(self, *, details=False, **review):
-        """Re-evaluate intent against cached measurements of the loaded asset."""
+        """Re-evaluate intent against cached measurements of the loaded asset.
+
+        With face_visibility, pass visibility=dict(preset="fast", points=[[x,y,z]]).
+        With visibility_sampling, tiles={} adds local perspective views.
+        Set auto_points={"seeds":[[x,y,z]]} to probe connected empty voxels.
+        Read visibility.sampling for actual positions, group counts and, with
+        details, face_sources. Any observation protects a face.
+        details=True returns candidate_faces and visibility.face_flags in source
+        order. Adding hidden_candidates=True intersects unseen IDs with ray hits.
+        """
         return self._rpc("check", review=review, details=details, revision=self.revision)
+
+    def review_hidden_faces(self, precision="standard"):
+        """Return the full automatic visibility review of the currently loaded asset."""
+        if precision not in ("fast", "standard", "precise"):
+            raise ValueError("precision must be fast, standard or precise")
+        if self._proc is None:
+            self.__enter__()
+        if "automatic_visibility" not in self._capabilities:
+            raise CompatibilityError(self.exe_path, "missing automatic_visibility")
+        return self.check_asset(details=True, visibility={"precision": precision})
 
     def inspect_asset(self, out_dir, *, source=None, **preview):
         """Capture to a fresh directory. With source, load and inspect in one call.

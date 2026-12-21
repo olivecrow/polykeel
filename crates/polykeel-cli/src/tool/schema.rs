@@ -84,6 +84,19 @@ pub fn describe(doc: &mut Value) {
     doc["scene_checks"] = json!({"penetration":{"tolerance":"positive values require closed convex parts","max_projections":50000000},"lod_deviation":{"silhouette":"binary XOR / union","size":[384,384],"requires":["max_silhouette_delta","cameras"]}});
     doc["formats"] = json!(["scene_v1", "patch_v1", "glb", "obj", "indexed", "png"]);
     doc["asset"] = json!({"input":"inputs.asset","check":"params.review","inspect":"params.preview","isolate":"preview.views[].isolate","focus":["part","group","face","vertex","edge"],"guide":"docs/asset-review.md"});
+    doc["asset"]["visibility"] = json!({"input":"params.review.visibility",
+        "presets":{"fast":[26,512],"standard":[98,1024],"precise":[386,2048]},
+        "backends":["auto","gpu","cpu"],"max_points":128,"views_per_point":6,
+        "face_flags":{"exterior":1,"point":2,"ray_candidate":4,"contained_unseen":8},
+        "automatic":{"input":"params.review.visibility.precision","default":"standard",
+            "voxel_divisions":32,"precision":["fast","standard","precise"],"max_positions":[8,28,48],
+            "guide":"docs/features/automatic_visibility.md"},
+        "sampling":{"projection":["orthographic","perspective","both"],"fov_degrees":60,
+            "tiles":{"divisions":4,"edges":true,"refine":0,"max_divisions":12,"resolution":"min(2*resolution,2048)","precise_includes_standard":true},
+            "auto_points":{"divisions":32,"limit":28,"max_divisions":128,"connectivity":6},
+            "max_orbit_views":128,"face_sources":{"orthographic":1,"manual":2,"perspective":4,"tiles":8,
+                "orbits":16,"auto_points":32,"refine":64,"detail_rays":128},
+            "guide":"docs/features/visibility_sampling.md"}});
 }
 /// Make a missing input actionable, e.g. params.budgets needs inputs.glb.
 fn requires_input(role: &str, params: &Value, with_output: bool) -> Value {
@@ -129,6 +142,163 @@ fn source_input() -> Value {
         "oneOf":[text(),indexed]})
 }
 
+fn positions() -> Value {
+    json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})
+}
+
+fn visibility_options() -> Value {
+    let positive = json!({"type":"number","exclusiveMinimum":0});
+    let mut tiles = object(
+        json!({
+            "divisions":{"type":"integer","minimum":1,"maximum":12,"default":4},
+            "size_m":positive,"offset_m":positive,"edges":{"type":"boolean","default":true},
+            "resolution":{"type":"integer","minimum":32,"maximum":2048,"description":"Tile and refinement side. Defaults to min(2*resolution,2048)."},
+            "refine":{"type":"integer","minimum":0,"maximum":48,"default":0}
+        }),
+        &[],
+    );
+    tiles["not"] = json!({"required":["divisions","size_m"]});
+    let mut probes = object(
+        json!({
+            "seeds":{"type":"array","minItems":1,"maxItems":128,"items":positions()},
+            "divisions":{"type":"integer","minimum":8,"maximum":128,"default":32},
+            "voxel_m":positive,"spacing_m":positive,
+            "limit":{"type":"integer","minimum":1,"maximum":128,"default":28}
+        }),
+        &["seeds"],
+    );
+    probes["not"] = json!({"required":["divisions","voxel_m"]});
+    probes["description"] = json!(
+        "Seed cells must be empty and in bounds. Seeds <= limit. Limit plus manual points <= 128."
+    );
+    let orbit = object(
+        json!({
+            "target":positions(),"distance_m":positive,
+            "angles":{"type":"array","minItems":1,"maxItems":128,
+                "items":{"type":"array","minItems":2,"maxItems":2,
+                "prefixItems":[{"type":"number","minimum":-360,"maximum":360},{"type":"number","minimum":-90,"maximum":90}]}}
+        }),
+        &["target", "distance_m", "angles"],
+    );
+    let mut v = object(
+        json!({
+            "precision":{"enum":["fast","standard","precise"],"description":"Automatic placement and visibility in one request. Use alone in visibility."},
+            "preset":{"enum":["fast","standard","precise"],"default":"standard"},
+            "backend":{"enum":["auto","gpu","cpu"],"default":"auto"},
+            "exterior":{"type":"boolean","default":true},
+            "projection":{"enum":["orthographic","perspective","both"],"default":"orthographic"},
+            "fov_degrees":{"type":"number","minimum":15,"maximum":120,"default":60},
+            "tiles":tiles,"auto_points":probes,
+            "orbits":{"type":"array","maxItems":128,"items":orbit,"description":"Up to 128 [yaw,pitch] angle pairs overall."},
+            "detail_rays":{"type":"boolean","default":false},
+            "two_sided":{"type":"boolean","default":false},
+        "containment":{"type":"boolean","default":false,"description":"Mark unseen triangles strictly inside another small closed shell."},
+            "points":{"type":"array","maxItems":128,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},"description":"World positions in asset metres. Six perspective views per point."},
+            "resolution":{"type":"integer","minimum":32,"maximum":2048},
+            "grid":{"type":"integer","minimum":1,"maximum":4,"description":"Exterior shell grid g, 24*g*g+2 views."}
+        }),
+        &[],
+    );
+    v["dependentSchemas"] = json!({"precision":{"maxProperties":1}});
+    v["if"] = json!({"required":["exterior"],"properties":{"exterior":{"const":false}}});
+    v["then"] = json!({"anyOf":[
+        {"required":["points"],"properties":{"points":{"minItems":1}}},
+        {"required":["orbits"],"properties":{"orbits":{"minItems":1}}},
+        {"required":["auto_points"]}],
+        "properties":{"projection":{"const":"orthographic"},"detail_rays":{"const":false}},
+        "not":{"anyOf":[{"required":["grid"]},{"required":["tiles"]}]}});
+
+    v
+}
+fn sampling_result() -> Value {
+    let cameras = json!({"type":"array","items":positions(),"maxItems":128});
+    let dims = json!({"type":"array","minItems":3,"maxItems":3,"items":count()});
+    let group = object(
+        json!({"views":count(),"seen":count(),"added":count()}),
+        &["views", "seen", "added"],
+    );
+    let groups = [
+        "orthographic",
+        "manual",
+        "perspective",
+        "tiles",
+        "orbits",
+        "auto_points",
+        "refine",
+        "detail_rays",
+    ];
+    let table = object(
+        Value::Object(
+            groups
+                .iter()
+                .map(|&name| (name.to_owned(), group.clone()))
+                .collect(),
+        ),
+        &groups,
+    );
+    let tiles = object(
+        json!({"divisions":dims,"resolution":count(),"standard_views":count(),"cell_m":positions(),"offset_m":{"type":"number"},
+        "face_views":count(),"edge_corner_views":count()}),
+        &[
+            "divisions",
+            "cell_m",
+            "standard_views",
+            "resolution",
+            "offset_m",
+            "face_views",
+            "edge_corner_views",
+        ],
+    );
+    let probes = object(
+        json!({"divisions":dims,"voxel_m":{"type":"number"},"spacing_m":{"type":"number"},
+        "limit":count(),"occupied":count(),"reachable":count(),"touches_boundary":{"type":"boolean"},
+        "capped":{"type":"boolean"},"points":cameras,"spaces":count(),"search_limited":{"type":"boolean"}}),
+        &[
+            "divisions",
+            "voxel_m",
+            "spacing_m",
+            "limit",
+            "occupied",
+            "reachable",
+            "touches_boundary",
+            "capped",
+            "points",
+        ],
+    );
+    object(
+        json!({"precision":{"enum":["fast","standard","precise"]},"projection":{"enum":["orthographic","perspective","both"]},"fov_degrees":{"type":"number"},
+            "sphere_distance_m":{"type":"number"},"tiles":tiles,"auto_points":probes,"orbit_eyes":cameras,
+            "groups":table,"rays_traced":count(),"face_sources":{"type":"array","items":{"type":"integer","minimum":0,"maximum":255}}
+        }),
+        &["projection", "fov_degrees", "groups"],
+    )
+}
+
+fn visibility_result() -> Value {
+    object(
+        json!({
+            "backend":{"enum":["gpu","cpu"]},"adapter":text(),"fallback":text(),"sampling":sampling_result(),
+            "grid":count(),"resolution":count(),"two_sided":{"type":"boolean"},
+            "exterior_views":count(),"point_views":count(),"triangles":count(),
+            "exterior_seen":count(),"point_seen":count(),"seen":count(),"unseen":count(),
+            "ray_candidates":count(),"contained_unseen":count(),"selection":{"enum":["unseen","intersection"]}
+        }),
+        &[
+            "backend",
+            "grid",
+            "resolution",
+            "two_sided",
+            "exterior_views",
+            "point_views",
+            "triangles",
+            "exterior_seen",
+            "point_seen",
+            "seen",
+            "unseen",
+            "selection",
+        ],
+    )
+}
 fn review_options() -> Value {
     let vec3 = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}});
     let bounds = object(json!({"min":vec3,"max":vec3}), &["min", "max"]);
@@ -149,7 +319,8 @@ fn review_options() -> Value {
                 "anyOf":[expectation,{"type":"object","additionalProperties":expectation}]},
             "allowed_contacts":{"type":"array","items":joint},
             "require_uv":{"type":"boolean"},"require_normals":{"type":"boolean"},
-            "hidden_candidates":{"type":"boolean","default":false},
+            "hidden_candidates":{"type":"boolean","default":false,"description":"Ray test. With visibility, keep only unseen ray candidates."},
+            "visibility":visibility_options(),
             "z_fighting_distance":{"type":"number","minimum":0,"default":0.00005}
         }),
         &[],
@@ -349,7 +520,7 @@ pub fn spec(op: &str) -> Spec {
                 json!({
                     "format":{"enum":["obj","glb","indexed"]},"join_seams":{"type":"boolean"},"cost":{"type":"object"},"parts":count(),
                     "components":count(),"closed_components":count(),"counts":{"type":"object"},
-                    "contacts":{"type":"object"},"warnings":strings(),"hidden_candidates":count(),"missing_contact_indices":{"type":"array","items":count()}
+                    "contacts":{"type":"object"},"warnings":strings(),"visibility":visibility_result(),"hidden_candidates":count(),"missing_contact_indices":{"type":"array","items":count()}
                 }),
                 &[
                     "format",

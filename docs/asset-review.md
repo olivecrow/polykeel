@@ -64,6 +64,7 @@ Use the following fields inside `params.review`, or as Python keyword arguments.
 | `kind` within a rule | `crossing` by default. The entire intersection segment must fit optional world bounds. `interior` admits a sampled containment witness only. `required:true` catches an intended joint with no matching evidence. Same-shell intersections and coplanar overlaps cannot be waived. |
 | `require_uv`, `require_normals` | Fail if any corner lacks the authored attribute. Generated display normals do not count. |
 | `z_fighting_distance` | Maximum separation in metres for a near-parallel overlap warning, default 0.00005. Exact overlapping surfaces remain errors. |
+| [`visibility`](features/face_visibility.md) | Use [one-call placement and review](features/automatic_visibility.md) or choose exterior views and point probes. Try [perspective tiles, orbits and automatic probes](features/visibility_sampling.md) for small faces or interiors. Combine with the ray test to select their intersection. |
 | `hidden_candidates` | Test nine outward rays from each face center. Full results contain `candidate_faces`. Sampling cannot prove permanent invisibility. No faces are deleted. |
 
 A proper crossing needs positive intersection length and vertices on both sides of each plane (1e-9 m tolerance). Tangent contact alone is allowed. Closed-shell containment is sampled when there is no transverse crossing. It does not measure overlap volume. A required crossing cannot certify clearance or a flush joint.

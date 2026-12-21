@@ -1,6 +1,6 @@
 # PolyKeel
 
-**Development · SDK revision 2 · Keel v1** · Headless Rust modeler · JSON CLI & Python · MIT
+**v0.1.0-beta.2 · SDK revision 2 · Keel v1** · Headless Rust modeler · JSON CLI & Python · MIT
 
 [Check and view a mesh](docs/asset-review.md) | [Operation index](docs/operations.md) | [All features](docs/usage.md) · [Agent quick start](AGENTS.md#quick-start) · [JSON jobs and native CLI](docs/agent-use.md) · [Mesh exchange](docs/exchange.md) · [Benchmarks](#benchmarks)
 
@@ -18,8 +18,8 @@ The published Windows x64 archive needs no installer. In PowerShell from an empt
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$zip = 'PolyKeel-v0.1.0-beta.1-windows-x86_64.zip'
-gh release download v0.1.0-beta.1 --repo olivecrow/polykeel --pattern $zip --pattern SHA256SUMS.txt
+$zip = 'PolyKeel-v0.1.0-beta.2-windows-x86_64.zip'
+gh release download v0.1.0-beta.2 --repo olivecrow/polykeel --pattern $zip --pattern SHA256SUMS.txt
 if ($LASTEXITCODE) { throw 'Download failed' }
 $rows = @(Get-Content SHA256SUMS.txt | Where-Object { $_ -cmatch ('^[a-fA-F0-9]{64}\s+\*?' + [regex]::Escape($zip) + '$') })
 if ($rows.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $rows[0].Substring(0,64)) { throw 'Checksum mismatch' }
@@ -29,7 +29,7 @@ Set-Location -LiteralPath 'PolyKeel'
 .\polykeel.exe describe --json
 ```
 
-Confirm `tool` is `polykeel`, `release_tag` is `v0.1.0-beta.1` and `interface_version` is 1. Use the guides shipped with that build. Check discovery before using features in this checkout.
+Confirm `tool` is `polykeel`, `release_tag` is `v0.1.0-beta.2` and `interface_version` is 1. Use the guides shipped with that build. Check discovery before using features in this checkout.
 
 ### Platform targets
 
@@ -37,11 +37,11 @@ Windows, macOS and Linux are development targets. Only Windows x64 has a verifie
 
 ### Find a feature offline
 
-When discovery includes `documentation`, use `polykeel describe --features --json` and `polykeel describe --feature check --json`. See the [categorized guides](docs/usage.md) for walkthroughs. These lookups are available in the development build.
+When discovery includes `documentation`, use `polykeel describe --features --json` and `polykeel describe --feature check --json`. See the [categorized guides](docs/usage.md) for walkthroughs. These lookups are included in this beta.
 
 ## Build the lamp
 
-Download the [Windows x64 ZIP](https://github.com/olivecrow/polykeel/releases/download/v0.1.0-beta.1/PolyKeel-v0.1.0-beta.1-windows-x86_64.zip) and compare its SHA-256 with [SHA256SUMS.txt](https://github.com/olivecrow/polykeel/releases/download/v0.1.0-beta.1/SHA256SUMS.txt). Extract into a new folder. In PowerShell from that folder, run
+Download the [Windows x64 ZIP](https://github.com/olivecrow/polykeel/releases/download/v0.1.0-beta.2/PolyKeel-v0.1.0-beta.2-windows-x86_64.zip) and compare its SHA-256 with [SHA256SUMS.txt](https://github.com/olivecrow/polykeel/releases/download/v0.1.0-beta.2/SHA256SUMS.txt). Extract into a new folder. In PowerShell from that folder, run
 
 ```powershell
 $env:Path = "$PWD;$env:Path"
@@ -65,7 +65,7 @@ Read `paths` in the result. Change `--mode` to `wireframe` or `part_id` for the 
 
 ## Model a world asset
 
-Use a [source build](#build-the-lamp) for the following Python recipes. Check `features` and `session.only` in `polykeel describe --json` before using an older binary. The v1 jobs are still `build`, `check`, `patch`, `inspect` and `compile`.
+Use the matching packaged SDK or a [source build](#build-the-lamp) for these Python recipes. Check `features` and `session.only` in `polykeel describe --json` before using an older binary. The v1 jobs are still `build`, `check`, `patch`, `inspect` and `compile`.
 
 | Example | Result |
 | --- | --- |
