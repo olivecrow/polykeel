@@ -173,9 +173,6 @@ fn compact_all_tuple_forms_and_stack_ids() {
         ["soft_move","panel/v:1",[0,0.1,0],0.3],
         ["weld","panel",0.001],["weld","panel",0.002,"part"],
         ["texture","enamel","albedo","color.png"],
-        ["uv_project","panel",{"channel":"uv","method":"planar","output":"preview"}],
-        ["uv_project","panel","uv","box"],["uv_project","panel","uv2","spherical",[2,1]],
-        ["uv_transform","panel","uv",{"scale":[2,1]}],
         ["freeze","panel","edge_finish.1","ck"],["freeze","panel","edge_finish.2","ck2","preview"],
         ["toggle","panel","edge_curve.1",false]
     ],"check":"affected","see":{"target":"panel","dir":"front","isolate":true}}));
@@ -185,7 +182,7 @@ fn compact_all_tuple_forms_and_stack_ids() {
     roundtrip(&patch);
     let v = serde_json::to_value(&patch).unwrap();
     let ops = v["ops"].as_array().unwrap();
-    assert_eq!(ops.len(), 22);
+    assert_eq!(ops.len(), 18);
     assert_eq!(ops[0]["node"], "panel.geometry");
     assert_eq!(ops[1]["value"]["geometry"], ops[0]["node"]);
     assert_eq!(ops[3]["modifier"]["segments"], 2);
@@ -197,10 +194,9 @@ fn compact_all_tuple_forms_and_stack_ids() {
     assert_eq!(ops[11]["modifier"]["falloff"], 0.3);
     assert_eq!(ops[12]["modifier"]["scope"], "boundary");
     assert_eq!(ops[14]["texture"], json!({"uri":"color.png"}));
-    assert_eq!(ops[16]["output"], "authored");
-    assert_eq!(ops[19]["retain_recipe"], true);
-    assert_eq!(ops[19]["profile"], "final");
-    assert_eq!(ops[21]["enabled"], false);
+    assert_eq!(ops[15]["retain_recipe"], true);
+    assert_eq!(ops[15]["profile"], "final");
+    assert_eq!(ops[17]["enabled"], false);
     assert_eq!(v["inspect"]["preset"], "quick384");
 }
 
@@ -214,6 +210,8 @@ fn compact_failures_and_reservations() {
         json!(["bevel", "p", 1, 0]),
         json!(["texture","mat","albedo",{"resource":"r","uri":"file.png"}]),
         json!(["uv_transform","p","uv",{"channel":"other","scale":[1,1]}]),
+        json!(["uv_project", "p", "uv0", "box"]),
+        json!(["uv_transform","p","uv0",{"offset":[1,1]}]),
         json!(["uv_transform","p","uv",{"pivot":[1,1]}]),
         json!(["soft_move",{"part":"p","revision":0,"indices":[1],"kind":"vertex"},[0,1,0],1]),
         json!(["toggle", "p", "m", 1]),

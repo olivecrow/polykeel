@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "scene_id": "Grow",
+  "base_revision": 1,
+  "operation_id": "fail_grow",
+  "ops": [
+    {
+      "op": "insert_modifier",
+      "part": "strip",
+      "modifier": {
+        "id": "wide",
+        "kind": "smooth_shading",
+        "enabled": true,
+        "angle_deg": 45,
+        "selector": {
+          "domain": "face",
+          "where": {
+            "semantic": {
+              "tag": "start"
+            }
+          },
+          "grow": {},
+          "guard": {
+            "expected_count": 2
+          }
+        }
+      }
+    }
+  ]
+}

@@ -3,10 +3,10 @@
   "scene_id": "DeskLamp",
   "units": "m",
   "materials": {
-    "base_metal": {"base_color": [0.09, 0.13, 0.16, 1], "metallic": 0.82, "roughness": 0.28},
-    "vent_metal": {"base_color": [0.035, 0.045, 0.05, 1], "metallic": 0.7, "roughness": 0.56},
-    "brass": {"base_color": [0.76, 0.47, 0.18, 1], "metallic": 0.92, "roughness": 0.32},
-    "enamel": {"base_color": [0.12, 0.38, 0.35, 1], "metallic": 0.2, "roughness": 0.23}
+    "base_metal": {"base_color": [0.09, 0.13, 0.16, 1]},
+    "vent_metal": {"base_color": [0.035, 0.045, 0.05, 1]},
+    "brass": {"base_color": [0.76, 0.47, 0.18, 1]},
+    "enamel": {"base_color": [0.12, 0.38, 0.35, 1]}
   },
   "nodes": {
     "base_disk": {"op": "disk", "center": [0, 0.01, 0], "radius": 0.12, "normal": [0, 1, 0], "segments": 96},

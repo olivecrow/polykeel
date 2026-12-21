@@ -21,6 +21,37 @@ SQUARE = [[-.2, -.2], [.2, -.2], [.2, .2], [-.2, .2]]
 PATH = [[0, 0, 0], [0, 0, 2]]
 
 
+class OperationNames(unittest.TestCase):
+    def test_scene_names(self):
+        a, b = Scene("sample"), Scene("sample")
+        a.box("p", 1).sub().fair().finish(.01).smooth()
+        part = b.box("p", 1)
+        self.assertIs(part.subdivide().relax_vertices().edge_finish(.01).smooth_shading(), part)
+        self.assertEqual(a.to_dict(), b.to_dict())
+        self.assertEqual([m["kind"] for m in b.to_dict()["parts"]["p"]["modifiers"]],
+                         ["subdivide", "fair", "edge_finish", "smooth_shading"])
+
+    def test_edit_names(self):
+        from unittest.mock import Mock
+        from polykeel import Edit
+        for full in (False, True):
+            old, new = Mock(), Mock()
+            a = Edit(old, "sample", 1, "op").part("p").sub().finish(.01)
+            b = Edit(new, "sample", 1, "op").part("p").subdivide().edge_finish(.01)
+            if full:
+                a.smooth()
+                b.smooth_shading()
+            a.freeze("prior", "saved").commit()
+            b.freeze_modifiers("prior", "saved").commit()
+            self.assertEqual(old.mock_calls, new.mock_calls)
+            if full:
+                new.patch.assert_called_once()
+            else:
+                self.assertEqual(new.patch_compact.call_args.args[0]["do"],
+                                 [["sub", "p", 1, 1], ["finish", "p", .01, 2],
+                                  ["freeze", "p", "prior", "saved", "final"]])
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self):
         # Inherit the workspace ACL (Windows Python 3.13+ restricts mkdtemp to its owner).
@@ -38,9 +69,42 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(struct.unpack(">II", data[16:24]), (w, h))
         return path
 
+    def test_scene_captures_track_prefab_and_session_lifetime(self):
+        scene = SDK.parents[1] / "examples/nested-prefabs/scene.json"
+        targets = ["east/post/shaft", "west/post/shaft", "solo/shaft"]
+        with PolykeelSession(artifact_dir=self.dir) as pk:
+            def shots(expected):
+                result = pk.inspect(target=targets, views=["front", "right", "iso_fr"],
+                                    preset="quick384")
+                self.assertEqual(result["reused_images"], expected)
+                self.assertEqual(len(result["paths"]), 3)
+                return [Path(p).read_bytes() for p in result["paths"]]
+
+            pk.load_path(scene)
+            original = shots(0)
+            self.assertEqual(shots(3), original)
+            single = pk.capture(targets[0], "front", isolate=True)
+            self.assertEqual(single["drawn_instances"], [targets[0]])
+            for bad in ["east//shaft", "east/../shaft", "east/post/missing",
+                        [targets[0], targets[0]], [targets[0], "east/"]]:
+                with self.assertRaises(PolykeelError):
+                    pk.capture(bad, "front")
+            self.assertEqual(shots(3), original)
+            pk.override(targets[0], translation=[0, 1, 0])
+            changed = shots(0)
+            self.assertNotEqual(changed, original)
+            self.assertEqual(shots(3), changed)
+            pk.revert_override(targets[0], "translation")
+            self.assertEqual(shots(0), original)
+            pk.load_path(scene)
+            self.assertTrue(pk.status()["gpu_initialized"])
+            self.assertEqual(shots(0), original)
+            pk.close_scene()
+            self.assertFalse(pk.status()["gpu_initialized"])
+
     def test_model_review_export(self):
         s = SceneBuilder("Assembly")
-        s.material("brass", [0.88, 0.52, 0.12], metallic=.7, roughness=.35)
+        s.material("brass", [0.88, 0.52, 0.12])
         s.box("base", [2, .15, 1], center=[0, 0, 0]).material("brass").finish(.02, 2).smooth(45)
         cutter = s.box("tool", [.6, .4, .8], min=[.2, .25, -.2], node_only=True)
         s.box("body", [1, 1, .4]).csg_subtract(cutter).at([-.5, .075, -.2]).tags("frame")
@@ -173,7 +237,7 @@ class SessionTests(unittest.TestCase):
         s.box("spokes", .2, min=[1, 0, 0]).radial_array(4)
         s.box("pair", 1).mirror(point=[-1, 0, 0])
         s.box("stack", 1).subdivide(1).fair(2, .2).displace(.01).smooth(45)
-        s.box("map", 1).uv_project().uv_transform(offset=[.25, .25])
+        s.box("map", 1)
         s.box("edit", 1).soft_move("v:0", [.01, 0, 0], .2).weld(.001, "part")
         s.box("edge", 1).bevel(.01).crease(.5)
         s.box("rounded", 1).round(.01)
@@ -215,8 +279,7 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(pair["cage"]["topology_hash"], pair["low_poly"]["topology_hash"])
             texture = self.png(pk.capture("item"), 384, 384)
             edit = pk.edit(pk.scene_id, pk.revision, "uv").part("item")
-            uv = (edit.texture("mat", "albedo", texture.relative_to(self.dir))
-                  .uv_project("uv0", "box").uv_transform("uv0", offset=[.1, .2]).commit())
+            uv = (edit.texture("mat", "albedo", texture.relative_to(self.dir)).commit())
             self.assertEqual(uv["recomputed_geometry"], 0)
             sub = pk.edit(pk.scene_id, pk.revision, "sub").part("item").sub(1)
             modifier = sub.commit(expand=True)["ops"][0]["modifier"]["id"]

@@ -19,6 +19,9 @@ pub struct Spec {
     pub result: Value,
     pub writes: &'static [&'static str],
     pub preview: bool,
+    pub output_required: bool,
+    /// Input dependencies published and enforced through the same schema.
+    pub conditions: Vec<Value>,
 }
 impl Spec {
     pub fn request(&self) -> Value {
@@ -33,7 +36,7 @@ impl Spec {
         }
         if !self.writes.is_empty() {
             props["output_dir"] = text();
-            if !self.preview {
+            if self.output_required {
                 required.push("output_dir")
             }
         }
@@ -41,6 +44,9 @@ impl Spec {
         if self.preview {
             schema["anyOf"] = json!([{"required":["output_dir"]},
                 {"required":["dry_run"],"properties":{"dry_run":{"const":true}}}]);
+        }
+        if !self.conditions.is_empty() {
+            schema["allOf"] = json!(self.conditions);
         }
         schema["$schema"] = json!(DRAFT);
         schema
@@ -146,6 +152,16 @@ pub fn validate(v: &Value, rule: &Value, field: &str) -> Result<()> {
                 return Err(Failure::invalid("UNKNOWN_FIELD", "Unrecognized field").at(key(k)));
             }
         }
+    }
+    if let Some(conditions) = rule["allOf"].as_array() {
+        for clause in conditions {
+            validate(v, clause, field)?;
+        }
+    }
+    if let (Some(condition), Some(required)) = (rule.get("if"), rule.get("then"))
+        && validate(v, condition, field).is_ok()
+    {
+        validate(v, required, field)?;
     }
     for (name, exact) in [("oneOf", true), ("anyOf", false)] {
         if let Some(options) = rule[name].as_array() {

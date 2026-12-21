@@ -1,6 +1,6 @@
 //! Compact v1 tuples expand once into the same operations accepted by a full patch.
 use crate::{Extensions, invalid, patch::*, scene::*, selector::*, wire};
-use polykeel_core::{NodeId, PolykeelError, Revision};
+use polykeel_core::{DVec3, NodeId, PolykeelError, Revision};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::{Value, json};
 use std::{
@@ -60,6 +60,8 @@ pub struct CompactCaptureRequest {
     )]
     pub s: Option<String>,
     pub target: CaptureTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<DVec3>,
     #[serde(alias = "dir")]
     pub direction: CaptureDirection,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,6 +153,7 @@ pub fn lower_compact_capture(
     }
     let inspect = InspectRequest {
         target: c.target.clone(),
+        look_at: c.look_at,
         direction: Some(c.direction.clone()),
         preset: Some(c.preset.unwrap_or(CapturePreset::Quick384)),
         style: c.style,
@@ -340,32 +343,6 @@ fn expand(
                 push(
                     &mut ops,
                     json!({"op":"set_texture","material":material,"slot":slot,"texture":texture}),
-                )?;
-            }
-            ("uv_project", [part, Value::Object(options)])
-            | ("uv_transform", [part, _, Value::Object(options)]) => {
-                if ["op", "part", "extensions"]
-                    .iter()
-                    .any(|k| options.contains_key(*k))
-                {
-                    return Err(error(args.len(), "unknown UV option"));
-                }
-                let mut op = Value::Object(options.clone());
-                if name == "uv_transform" {
-                    if options.get("channel").is_some_and(|c| c != &args[1]) {
-                        return Err(error(3, "channel mismatch"));
-                    }
-                    op["channel"] = args[1].clone();
-                }
-                op["op"] = json!(name);
-                op["part"] = part.clone();
-                push(&mut ops, op)?;
-            }
-            ("uv_project", [p, c, method, extra @ ..]) if extra.len() <= 1 => {
-                let tile = extra.first().cloned().unwrap_or(json!(1));
-                push(
-                    &mut ops,
-                    json!({"op":"uv_project","part":p,"channel":c,"method":method,"tile_size":tile,"output":"authored"}),
                 )?;
             }
             ("freeze", [p, through, id, extra @ ..]) if extra.len() <= 1 => {

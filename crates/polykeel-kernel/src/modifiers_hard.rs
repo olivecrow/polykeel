@@ -30,6 +30,7 @@ pub(crate) fn geometric_normals(m: &PolyMesh) -> Result<Vec<DVec3>> {
 
 fn copy_edges(m: &PolyMesh, out: &mut PolyMesh, map: impl Fn(u32) -> u32) {
     let e = |(a, b): Edge| edge_key(map(a), map(b));
+    out.loose_edges.extend(m.loose_edges.iter().copied().map(e));
     out.uv_seams.extend(m.uv_seams.iter().copied().map(e));
     out.hard_edges.extend(m.hard_edges.iter().copied().map(e));
     out.edge_creases
@@ -557,6 +558,24 @@ impl CsgBackend for RustManifoldCsg {
     }
 }
 
+pub(crate) fn compact_positions(
+    positions: &[DVec3],
+    used: impl Iterator<Item = u32>,
+) -> (Vec<DVec3>, Vec<u32>) {
+    let mut ids = vec![u32::MAX; positions.len()];
+    for i in used {
+        ids[i as usize] = 0;
+    }
+    let mut out = Vec::new();
+    for (i, id) in ids.iter_mut().enumerate() {
+        if *id == 0 {
+            *id = out.len() as u32;
+            out.push(positions[i]);
+        }
+    }
+    (out, ids)
+}
+
 pub(crate) fn compact_triangles(
     m: &TriMesh,
     positions: &[DVec3],
@@ -566,18 +585,8 @@ pub(crate) fn compact_triangles(
         chunk_size: m.chunk_size,
         ..Default::default()
     };
-    let mut ids = vec![u32::MAX; positions.len()];
-    for &(_, tri) in faces {
-        for i in tri {
-            ids[i as usize] = 0;
-        }
-    }
-    for (i, id) in ids.iter_mut().enumerate() {
-        if *id == 0 {
-            *id = out.positions.len() as u32;
-            out.positions.push(positions[i]);
-        }
-    }
+    let (vertices, ids) = compact_positions(positions, faces.iter().flat_map(|(_, tri)| *tri));
+    out.positions = vertices;
     for &(fi, tri) in faces {
         out.indices.push(tri.map(|v| ids[v as usize]));
         if let Some(&v) = m.face_provenance.get(fi) {
@@ -614,6 +623,11 @@ pub(crate) fn compact_triangles(
     out.validate()?;
     Ok(out)
 }
+pub(crate) fn degenerate([a, b, c]: [DVec3; 3], tolerance: f64) -> bool {
+    let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+    (b - a).cross(c - a).length() <= tolerance * longest
+}
+
 pub fn auto_heal(m: &TriMesh, max_weld_dist: f64) -> Result<(TriMesh, WeldStats)> {
     m.validate()?;
     let mut corner = vec![None; m.positions.len()];
@@ -639,9 +653,7 @@ pub fn auto_heal(m: &TriMesh, max_weld_dist: f64) -> Result<(TriMesh, WeldStats)
     let mut faces = vec![];
     for (i, tri) in m.indices.iter().enumerate() {
         let t = tri.map(|v| ids[v as usize]);
-        let [a, b, c] = t.map(|v| m.positions[v as usize]);
-        let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
-        if (b - a).cross(c - a).length() <= tol * longest {
+        if degenerate(t.map(|v| m.positions[v as usize]), tol) {
             stats.removed_faces += 1;
         } else {
             faces.push((i, t));

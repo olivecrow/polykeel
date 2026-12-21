@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "scene_id": "Bay",
+  "resources": {"pillar": {"kind": "scene", "uri": "pillar.json"}},
+  "references": {"post": {"resource": "pillar", "transform": {"translation": [1, 0, 0]}}},
+  "nodes": {},
+  "parts": {}
+}

@@ -9,6 +9,7 @@ pub struct InspectResult {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
+    pub reused_images: usize,
     pub backend: String,
     pub adapter: String,
     pub cameras: Vec<r::CameraSnapshot>,
@@ -113,6 +114,7 @@ fn config(req: &InspectRequest, view: &str) -> Result<r::RenderConfig> {
         locked: None,
     };
     Ok(r::RenderConfig {
+        target: req.look_at,
         preset: preset(req)?,
         style,
         mode,
@@ -121,7 +123,7 @@ fn config(req: &InspectRequest, view: &str) -> Result<r::RenderConfig> {
         ..Default::default()
     })
 }
-fn direction(view: &str) -> Result<r::CameraDirection> {
+pub(crate) fn direction(view: &str) -> Result<r::CameraDirection> {
     use r::CameraDirection::*;
     Ok(match view {
         "front" => Front,
@@ -137,7 +139,7 @@ fn direction(view: &str) -> Result<r::CameraDirection> {
         _ => return Err(invalid(format!("unknown view {view}"))),
     })
 }
-fn render_material(m: &MaterialDef) -> r::RenderMaterial {
+pub(crate) fn render_material(m: &MaterialDef) -> r::RenderMaterial {
     let path = |slot| {
         m.textures
             .get(&slot)
@@ -146,12 +148,20 @@ fn render_material(m: &MaterialDef) -> r::RenderMaterial {
     };
     r::RenderMaterial {
         base_color: m.base_color.unwrap_or([1.; 4]).map(|v| v as f32),
-        metallic: m.metallic.unwrap_or_default() as f32,
+        metallic: m
+            .metallic
+            .unwrap_or(if m.textures.contains_key(&TextureSlot::Metallic) {
+                1.
+            } else {
+                0.
+            }) as f32,
         roughness: m.roughness.unwrap_or(0.47) as f32,
         emissive: m.emissive.unwrap_or_default().as_vec3().to_array(),
         albedo_texture: path(TextureSlot::Albedo),
         normal_texture: path(TextureSlot::Normal),
         roughness_texture: path(TextureSlot::Roughness),
+        metallic_texture: path(TextureSlot::Metallic),
+        ao_texture: path(TextureSlot::Ao),
         preview_projection: match m.preview_projection {
             None => r::PreviewProjection::None,
             Some(PreviewProjection::LocalBox) => r::PreviewProjection::LocalBox,
@@ -176,6 +186,12 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
     };
     let mut hits = vec![];
     match &req.target {
+        T::Path(path) => hits.push(whole(path)?),
+        T::Paths(paths) => {
+            for path in paths {
+                hits.push(whole(path)?);
+            }
+        }
         T::Parts(ids) => {
             for id in ids {
                 hits.push(whole(id.as_str())?)
@@ -198,8 +214,9 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
         }
         T::Feature { feature } => {
             for (id, p) in &world.parts {
-                if let Ok((domain, indices)) = selector::snapshot(
-                    &p.evaluated,
+                if let Ok((domain, indices)) = selector::indexed_snapshot(
+                    &p.selection_mesh,
+                    &p.evaluated.provenance,
                     &SnapshotElement::Feature(FeatureId::new(feature)?),
                 ) {
                     hits.push(Selection {
@@ -228,7 +245,8 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
             let (path, p) = world.resolve(&s.part, s.instance.as_ref())?;
             let mut selection = whole(&path)?;
             if let Some(e) = &s.element {
-                (selection.domain, selection.indices) = selector::snapshot(&p.evaluated, e)?;
+                (selection.domain, selection.indices) =
+                    selector::indexed_snapshot(&p.selection_mesh, &p.evaluated.provenance, e)?;
             }
             hits.push(selection);
         }
@@ -238,7 +256,11 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
             e.validate_snapshot(
                 snapshot.revision,
                 p.snapshot_hash,
-                selector::count(&p.evaluated, domain)?,
+                if domain == SelectorDomain::Edge {
+                    p.selection_mesh.edge_count()
+                } else {
+                    selector::count(&p.evaluated, domain)?
+                },
             )?;
             hits.push(Selection {
                 domain,
@@ -253,12 +275,37 @@ fn targets(snapshot: &Snapshot, req: &InspectRequest) -> Result<Vec<Selection>> 
     Ok(hits)
 }
 fn subset(t: &TriMesh, keep: impl Fn(usize) -> bool) -> Arc<TriMesh> {
-    let mut out = TriMesh {
-        positions: t.positions.clone(),
-        ..Default::default()
-    };
-    for (i, v) in t.indices.iter().enumerate().filter(|(i, _)| keep(*i)) {
-        out.indices.push(*v);
+    Arc::new(face_subset(
+        t,
+        (0..t.indices.len()).filter(|&i| keep(i)),
+        false,
+    ))
+}
+
+/// A selection uses the original position indices for overlays. A standalone
+/// material batch can compact them so its cost scales with the selected faces.
+pub(crate) fn face_subset(
+    t: &TriMesh,
+    ids: impl IntoIterator<Item = usize>,
+    compact: bool,
+) -> TriMesh {
+    let mut out = TriMesh::default();
+    if !compact {
+        out.positions.clone_from(&t.positions);
+    }
+    let mut remap = std::collections::HashMap::new();
+    for i in ids {
+        let tri = t.indices[i];
+        out.indices.push(if compact {
+            tri.map(|v| {
+                *remap.entry(v).or_insert_with(|| {
+                    out.positions.push(t.positions[v as usize]);
+                    (out.positions.len() - 1) as u32
+                })
+            })
+        } else {
+            tri
+        });
         if let Some(slot) = t.face_materials.get(i) {
             out.face_materials.push(slot.clone());
         }
@@ -290,7 +337,7 @@ fn subset(t: &TriMesh, keep: impl Fn(usize) -> bool) -> Arc<TriMesh> {
                 .extend_from_slice(&u[range.clone()]);
         }
     }
-    Arc::new(out)
+    out
 }
 fn render_scene(
     s: &Snapshot,
@@ -323,16 +370,18 @@ fn render_scene(
                     | SelectorDomain::FaceGroup
                     | SelectorDomain::Feature
             ) {
-                let mut vs = selector::vertices(m, h.domain, &h.indices)?;
+                let mut vs = selector::indexed_vertices(&p.selection_mesh, h.domain, &h.indices)?;
                 let mut faces = BTreeSet::new();
                 match h.domain {
                     SelectorDomain::Vertex => {
                         cfg.highlight_vertices.extend(vs.iter().copied().map(point))
                     }
                     SelectorDomain::Edge => {
-                        let es = selector::edges(m)?;
-                        for i in &h.indices {
-                            let (a, b) = es[*i as usize];
+                        for &i in &h.indices {
+                            let (a, b) = p
+                                .selection_mesh
+                                .edge_at(i)
+                                .ok_or_else(|| invalid("unknown edge"))?;
                             cfg.highlight_edges.push((point(a), point(b)));
                         }
                     }
@@ -347,16 +396,13 @@ fn render_scene(
                         .min(m.faces.len() as u32)
                     {
                         let prev = vs.len();
-                        let next = m
-                            .faces
+                        let next: BTreeSet<_> = vs
                             .iter()
-                            .enumerate()
-                            .filter(|(_, f)| f.vertices.iter().any(|v| vs.contains(v)))
-                            .map(|(i, _)| i)
-                            .collect::<Vec<_>>();
+                            .flat_map(|&v| p.selection_mesh.incident_faces(v).iter().copied())
+                            .collect();
                         for i in next {
-                            faces.insert(i as u32);
-                            vs.extend(&m.faces[i].vertices);
+                            faces.insert(i);
+                            vs.extend(&m.faces[i as usize].vertices);
                         }
                         if prev == vs.len() {
                             break;
@@ -404,7 +450,8 @@ fn render_scene(
                 }
                 CreaseMaskChannel::ModifierWeight => {
                     if let Some(h) = hit
-                        && let Ok(ids) = selector::vertices(m, h.domain, &h.indices)
+                        && let Ok(ids) =
+                            selector::indexed_vertices(&p.selection_mesh, h.domain, &h.indices)
                     {
                         for i in ids {
                             w[i as usize] = 1.;
@@ -546,6 +593,17 @@ fn references(
     if req.compare_layer == Some(CompareLayer::ModelOnly) {
         return Ok(());
     }
+    let direction;
+    let view = if view.is_empty() {
+        direction = match &req.direction {
+            Some(CaptureDirection::View(v)) => name(v),
+            Some(CaptureDirection::Vector(_)) => "custom".to_string(),
+            None => "iso_fr".to_string(),
+        };
+        direction.as_str()
+    } else {
+        view
+    };
     for id in req.refs.iter().flatten() {
         let image = state
             .reference_images
@@ -663,7 +721,7 @@ fn perspective_planes(c: &CameraDef, b: Aabb3) -> (f64, f64) {
     };
     (near, far)
 }
-fn named_camera(c: &CameraDef, b: Aabb3, preset: r::CapturePreset) -> r::CameraSnapshot {
+pub(crate) fn named_camera(c: &CameraDef, b: Aabb3, preset: r::CapturePreset) -> r::CameraSnapshot {
     let (w, h) = preset.dimensions();
     let aspect = w as f64 / h as f64;
     let up = c.up.unwrap_or(DVec3::Y);
@@ -712,12 +770,24 @@ impl Session {
         out_dir: Option<&Path>,
     ) -> Result<InspectResult> {
         req.validate()?;
-        self.ensure()?;
-        let current = self.snapshot()?;
-        let state = self.review.as_ref().unwrap();
+        let current = if self.is_indexed() {
+            if !matches!(req.compare, None | Some(Compare::Base(CompareBase::None)))
+                || req.compare_layer.is_some()
+                || req.refs.is_some()
+                || req.overlay.is_some()
+            {
+                return Err(invalid(
+                    "indexed capture has no comparison, references or scene overlays",
+                ));
+            }
+            None
+        } else {
+            self.ensure()?;
+            Some(self.snapshot()?)
+        };
         let previous = match &req.compare {
             None | Some(Compare::Base(CompareBase::None)) => None,
-            Some(Compare::Revision(r)) if *r == self.revision => Some(&current),
+            Some(Compare::Revision(r)) if *r == self.revision => current.as_ref(),
             Some(c) => Some(
                 self.previous
                     .as_ref()
@@ -727,7 +797,7 @@ impl Session {
         };
         let mut out = InspectResult {
             revision: self.revision,
-            review_revision: state.review_revision,
+            review_revision: self.review_revision(),
             ..Default::default()
         };
         let mut files = vec![];
@@ -735,58 +805,48 @@ impl Session {
         if views.is_empty() {
             return Err(invalid("empty view list"));
         }
+        // Scope to this exact request and the evaluated scene. Changes to
+        // check diagnostics, comparisons or mutable image inputs bypass reuse.
+        let request = (previous.is_none()
+            && current.as_ref().is_none_or(|s| s.diagnostics.is_empty())
+            && self
+                .review
+                .as_ref()
+                .is_none_or(|state| state.reference_images.is_empty()))
+        .then(|| digest(&req))
+        .transpose()?;
+        let mut queue = frames::Queue::default();
         for (i, view) in views.iter().enumerate() {
             let mut before = None;
             let mut lock = None;
             for (s, kind) in previous
                 .into_iter()
-                .map(|p| (p, "before"))
-                .chain(std::iter::once((&current, "inspect")))
+                .map(|p| (Some(p), "before"))
+                .chain(std::iter::once((current.as_ref(), "inspect")))
             {
-                let camera = state
-                    .cameras
-                    .as_ref()
-                    .and_then(|m| m.get(view))
-                    .or_else(|| s.doc.cameras.get(view));
-                let mut cfg = config(&req, if camera.is_some() { "" } else { view })?;
-                if req.space == Some(Space::Local) {
-                    let hits = targets(s, &req)?;
-                    if hits.len() != 1 {
-                        return Err(invalid("local camera needs one placement"));
-                    }
-                    use r::CameraDirection::*;
-                    let dir = match cfg.camera.direction {
-                        Front => DVec3::Z,
-                        Back => -DVec3::Z,
-                        Right => -DVec3::X,
-                        Left => DVec3::X,
-                        Top => DVec3::Y,
-                        Bottom => -DVec3::Y,
-                        IsoFR => DVec3::new(-1., 0.78, 1.),
-                        IsoFL => DVec3::new(1., 0.78, 1.),
-                        IsoBR => DVec3::new(-1., 0.78, -1.),
-                        IsoBL => DVec3::new(1., 0.78, -1.),
-                        Custom(d) => d,
-                    };
-                    if matches!(
-                        cfg.camera.direction,
-                        Front | Back | Left | Right | Top | Bottom
-                    ) && req.projection.is_none()
-                    {
-                        cfg.camera.projection = r::Projection::Orthographic;
-                    }
-                    cfg.camera.direction =
-                        Custom(s.world.part(&hits[0].part)?.placed.transform.rotation * dir);
-                }
-                let mut scene = render_scene(s, &req, &mut cfg)?;
-                references(&mut scene, state, &self.inputs.base, &req, view, s)?;
-                if let Some(camera) = camera {
-                    cfg.camera.locked = Some(named_camera(
-                        camera,
-                        s.world.bounds.ok_or_else(|| invalid("no bounds"))?,
-                        cfg.preset,
-                    ));
-                }
+                let (mut scene, mut cfg, revision) = if let Some(s) = s {
+                    let (scene, cfg) = prepare_view(
+                        s,
+                        self.review
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing review"))?,
+                        &self.inputs.base,
+                        &req,
+                        view,
+                    )?;
+                    (scene, cfg, s.revision)
+                } else {
+                    let mut cfg = config(&req, view)?;
+                    let scene = render_indexed(
+                        self.indexed
+                            .as_ref()
+                            .ok_or_else(|| invalid("no indexed mesh"))?,
+                        self.revision,
+                        &req,
+                        &mut cfg,
+                    )?;
+                    (scene, cfg, self.revision)
+                };
                 if lock.is_some() {
                     cfg.camera.locked = lock.take();
                 }
@@ -803,7 +863,28 @@ impl Session {
                     cfg.highlight_vertices.clear();
                     cfg.highlight_edges.clear();
                 }
-                let capture = renderer.capture(&scene, &cfg)?;
+                let key = request
+                    .filter(|_| {
+                        scene.ref_images.is_empty()
+                            && scene.overlays.is_empty()
+                            && scene.instances.iter().all(|instance| {
+                                let m = &instance.material;
+                                m.albedo_texture.is_none()
+                                    && m.normal_texture.is_none()
+                                    && m.roughness_texture.is_none()
+                                    && m.metallic_texture.is_none()
+                                    && m.ao_texture.is_none()
+                            })
+                    })
+                    .map(|hash| (revision, out.review_revision, hash.0, i));
+                let output = frames::Output {
+                    cache: &mut self.scene_frames,
+                    key: key.as_ref(),
+                    path: None,
+                    parallel: previous.is_none() && views.len() > 1,
+                };
+                let (capture, reused) = queue.capture(renderer, &scene, &cfg, output)?;
+                out.reused_images += usize::from(reused);
                 if req.lock_camera.unwrap_or(true) {
                     lock = Some(capture.camera.clone());
                 }
@@ -822,15 +903,17 @@ impl Session {
                 if kind == "before" {
                     before = Some(files.len());
                 }
-                files.push((kind, s.revision, i, capture.png));
+                files.push((kind, revision, i, capture.png));
                 if kind == "inspect"
                     && let Some(index) = before
                 {
-                    let diff = r::diff_images(&files[index].3, &files.last().unwrap().3)?;
-                    files.push(("diff", s.revision, i, diff));
+                    let diff =
+                        r::diff_images(files[index].3.bytes()?, files.last().unwrap().3.bytes()?)?;
+                    files.push(("diff", revision, i, frames::Image::ready(diff)));
                 }
             }
         }
+        queue.finish(&mut self.scene_frames)?;
         if let Some(dir) = out_dir {
             fs::create_dir_all(dir).map_err(invalid)?;
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -842,7 +925,8 @@ impl Session {
             let write = || -> Result<()> {
                 for (kind, rev, i, png) in files {
                     let name = format!("{i}-{kind}.png");
-                    fs::write(temp.join(&name), &png).map_err(invalid)?;
+                    let png = png.bytes()?;
+                    fs::write(temp.join(&name), png).map_err(invalid)?;
                     let path = dest.join(name);
                     out.artifacts.push(ArtifactRef {
                         path: path.to_string_lossy().into_owned(),
@@ -862,4 +946,172 @@ impl Session {
         }
         Ok(out)
     }
+}
+
+fn prepare_view(
+    s: &Snapshot,
+    state: &ReviewState,
+    base: &Path,
+    req: &InspectRequest,
+    view: &str,
+) -> Result<(r::RenderScene, r::RenderConfig)> {
+    let camera = state
+        .cameras
+        .as_ref()
+        .and_then(|m| m.get(view))
+        .or_else(|| s.doc.cameras.get(view));
+    if camera.is_some() && req.look_at.is_some() {
+        return Err(invalid("look_at conflicts with a named camera"));
+    }
+    let mut cfg = config(req, if camera.is_some() { "" } else { view })?;
+    if req.space == Some(Space::Local) {
+        let hits = targets(s, req)?;
+        if hits.len() != 1 {
+            return Err(invalid("local camera needs one placement"));
+        }
+        use r::CameraDirection::*;
+        let dir = match cfg.camera.direction {
+            Front => DVec3::Z,
+            Back => -DVec3::Z,
+            Right => -DVec3::X,
+            Left => DVec3::X,
+            Top => DVec3::Y,
+            Bottom => -DVec3::Y,
+            IsoFR => DVec3::new(-1., 0.78, 1.),
+            IsoFL => DVec3::new(1., 0.78, 1.),
+            IsoBR => DVec3::new(-1., 0.78, -1.),
+            IsoBL => DVec3::new(1., 0.78, -1.),
+            Custom(d) => d,
+        };
+        if matches!(
+            cfg.camera.direction,
+            Front | Back | Left | Right | Top | Bottom
+        ) && req.projection.is_none()
+        {
+            cfg.camera.projection = r::Projection::Orthographic;
+        }
+        let placement = s.world.part(&hits[0].part)?.placed.transform;
+        cfg.camera.direction = Custom(placement.rotation * dir);
+        if let Some(p) = req.look_at {
+            cfg.target = Some(placement.matrix()?.transform_point3(p));
+        }
+    }
+    let mut scene = render_scene(s, req, &mut cfg)?;
+    references(&mut scene, state, base, req, view, s)?;
+    if let Some(camera) = camera {
+        cfg.camera.locked = Some(named_camera(
+            camera,
+            s.world.bounds.ok_or_else(|| invalid("no bounds"))?,
+            cfg.preset,
+        ));
+    }
+
+    Ok((scene, cfg))
+}
+
+fn render_indexed(
+    part: &indexed::IndexedPart,
+    revision: Revision,
+    req: &InspectRequest,
+    cfg: &mut r::RenderConfig,
+) -> Result<r::RenderScene> {
+    use CaptureTarget as T;
+    use SelectorDomain as D;
+    let id = part.id.as_str();
+    if req.hide.iter().flatten().any(|name| name == id) {
+        return Err(invalid("indexed target hidden"));
+    }
+    let mesh = &part.mesh;
+    let mut scene = r::RenderScene::default();
+    let target = match &req.target {
+        T::Snapshot(s) if s.part == part.id && s.instance.is_none() && s.element.is_none() => None,
+        T::Snapshot(s) => Some(EditTarget::Snapshot(s.clone())),
+        T::Element(e) => Some(EditTarget::Element(e.clone())),
+        T::Selector(s) => Some(EditTarget::Selector(s.clone())),
+        T::Parts(p) if p.len() == 1 && p[0] == part.id => None,
+        T::Path(p) if p == id => None,
+        T::Paths(p) if p.len() == 1 && p[0] == id => None,
+        _ => {
+            return Err(invalid(
+                "use the indexed part or a vertex, edge or face selection",
+            ));
+        }
+    };
+    let mut bounds = None;
+    let isolated = req.isolate == Some(true) || req.visibility == Some(Visibility::Isolate);
+    let mut faces = BTreeSet::new();
+    let point = |v| mesh.point(v).unwrap();
+    let mut subset = false;
+    if let Some(target) = target {
+        let ctx = direct::Direct {
+            part: &part.id,
+            node: &part.node,
+            tags: &[],
+            material: None,
+            transform: Transform3::default(),
+            revision,
+            snapshot: Some(part.snapshot),
+        };
+        let (domain, ids) = ctx.resolve(mesh, &part.provenance, &target)?;
+        let mut vs = selector::indexed_vertices(mesh, domain, &ids)?;
+        match domain {
+            D::Vertex => cfg.highlight_vertices.extend(vs.iter().copied().map(point)),
+            D::Edge => {
+                for i in ids {
+                    let (a, b) = mesh.edge_at(i).ok_or_else(|| invalid("unknown edge"))?;
+                    cfg.highlight_edges.push((point(a), point(b)));
+                }
+            }
+            D::Face | D::FaceGroup | D::Feature => faces.extend(ids),
+            _ => {}
+        }
+        subset = isolated && !matches!(domain, D::Part | D::Instance);
+        if subset {
+            for _ in 0..req.context_rings.unwrap_or_default() {
+                let old = vs.len();
+                faces.extend(
+                    vs.iter()
+                        .flat_map(|&v| mesh.incident_faces(v).iter().copied()),
+                );
+                for &f in &faces {
+                    vs.extend(mesh.face_vertices(f).unwrap());
+                }
+                if vs.len() == old {
+                    break;
+                }
+            }
+            if faces.is_empty() {
+                return Ok(scene);
+            }
+        }
+        if req.frame != Some(Frame::TargetAndContext) {
+            bounds = Aabb3::from_points(&vs.into_iter().map(point).collect::<Vec<_>>());
+        }
+    }
+    let tri = if subset {
+        k::indexed_faces(mesh, &faces)?
+    } else {
+        k::indexed_geometry(mesh)?.0
+    };
+    let b = bounds
+        .or_else(|| Aabb3::from_points(&tri.positions))
+        .ok_or_else(|| invalid("empty indexed target"))?;
+    if tri.indices.is_empty() {
+        return Err(invalid(
+            "no surface. Select a loose vertex or edge with isolate=true",
+        ));
+    }
+    scene.instances.push(r::RenderInstance {
+        id: id.to_owned(),
+        part_id: part.id.clone(),
+        mesh: Arc::new(tri),
+        control_mesh: None,
+        transform: Transform3::default(),
+        world_aabb: b,
+        material: Default::default(),
+        part_color: [0.32, 0.65, 0.8, 1.],
+        vertex_weights: None,
+        visible: true,
+    });
+    Ok(scene)
 }

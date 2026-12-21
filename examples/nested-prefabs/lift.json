@@ -1,0 +1,9 @@
+{
+  "interface_version": 1,
+  "request_id": "lift",
+  "inputs": {"scene": "scene.json"},
+  "dry_run": true,
+  "params": {"ops": [
+    {"op": "override", "target": "east/post/shaft", "field": "translation", "value": [0, 1, 0]}
+  ]}
+}

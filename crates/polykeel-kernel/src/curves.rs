@@ -4,6 +4,9 @@ use crate::*;
 use glam::DQuat;
 use polykeel_mesh::Profile2D;
 
+mod distance;
+pub use distance::{PathDistribution, PathPlacement, PathSampling};
+
 #[derive(Clone, Debug)]
 pub enum CurvePath {
     Polyline(Vec<DVec3>),
@@ -35,6 +38,59 @@ fn bezier([a, b, c, d]: [DVec3; 4], t: f64) -> (DVec3, DVec3) {
     let (l, h) = (p.lerp(q, t), q.lerp(r, t));
     (l.lerp(h, t), h - l)
 }
+fn path_frame(
+    origin: DVec3,
+    t: DVec3,
+    mode: FrameMode,
+    up_hint: DVec3,
+    previous: Option<&Frame>,
+) -> Result<Frame> {
+    let (u, v) = if mode == FrameMode::Upright {
+        (tangent(DVec3::Y.cross(t))?, DVec3::Y)
+    } else {
+        let up = if let Some(last) = previous {
+            DQuat::from_rotation_arc(last.tangent, t) * last.v
+        } else if up_hint.cross(t).length_squared() > 1e-16 {
+            up_hint
+        } else {
+            [DVec3::X, DVec3::Y, DVec3::Z][t.abs().min_position()]
+        };
+        let u = tangent(up.cross(t))?;
+        (u, t.cross(u))
+    };
+    Ok(Frame {
+        origin,
+        tangent: t,
+        u,
+        v,
+    })
+}
+
+/// Uniform Catmull–Rom spans as exact cubics, including the wraparound tangents.
+pub fn catmull_cubics(
+    points: &[DVec3],
+    closed: bool,
+    tension: f64,
+) -> impl Iterator<Item = [DVec3; 4]> {
+    let n = points.len();
+    let count = if closed { n } else { n.saturating_sub(1) };
+    let scale = (1. - tension) / 6.;
+    (0..count).map(move |i| {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        let prev = if i > 0 || closed {
+            points[(i + n - 1) % n]
+        } else {
+            2. * a - b
+        };
+        let next = if i + 2 < n || closed {
+            points[(i + 2) % n]
+        } else {
+            2. * b - a
+        };
+        [a, a + scale * (b - prev), b - scale * (next - a), b]
+    })
+}
+
 impl CurvePath {
     fn samples(&self, steps: usize) -> Result<Vec<(DVec3, DVec3)>> {
         segments(steps, 1)?;
@@ -100,25 +156,7 @@ impl CurvePath {
         }
         let mut out: Vec<Frame> = Vec::with_capacity(samples.len());
         for (origin, t) in samples {
-            let (u, v) = if mode == FrameMode::Upright {
-                (tangent(DVec3::Y.cross(t))?, DVec3::Y)
-            } else {
-                let up = if let Some(last) = out.last() {
-                    DQuat::from_rotation_arc(last.tangent, t) * last.v
-                } else if up_hint.cross(t).length_squared() > 1e-16 {
-                    up_hint
-                } else {
-                    [DVec3::X, DVec3::Y, DVec3::Z][t.abs().min_position()]
-                };
-                let u = tangent(up.cross(t))?;
-                (u, t.cross(u))
-            };
-            out.push(Frame {
-                origin,
-                tangent: t,
-                u,
-                v,
-            });
+            out.push(path_frame(origin, t, mode, up_hint, out.last())?);
         }
         Ok(out)
     }
@@ -297,6 +335,18 @@ pub fn loft(
     closed_v: bool,
     caps: Caps,
 ) -> Result<Generated> {
+    loft_with_sampling(sections, closed_u, closed_v, caps, false)
+}
+
+/// By default a loft resamples every ring at the maximum resolution. Opt in
+/// to preserve ordered vertices on profiles that share a start and phase.
+pub fn loft_with_sampling(
+    sections: &[Vec<DVec3>],
+    closed_u: bool,
+    closed_v: bool,
+    caps: Caps,
+    preserve_samples: bool,
+) -> Result<Generated> {
     let rows = sections.len();
     let n = sections.iter().map(Vec::len).max().unwrap_or(0);
     let minimum = 2 + usize::from(closed_u);
@@ -310,12 +360,24 @@ pub fn loft(
     {
         return Err(Invalid("loft section correspondence or caps"));
     }
-    budget(rows, n)?;
+    let counts = sections
+        .iter()
+        .map(|r| {
+            if r.len() == 1 || preserve_samples {
+                r.len()
+            } else {
+                n
+            }
+        })
+        .collect::<Vec<_>>();
+    let total = counts.iter().fold(0usize, |a, &b| a.saturating_add(b));
+    budget(total, 1)?;
     let mut out = Generated::default();
+    out.mesh.vertices.reserve(total);
     let mut starts = Vec::with_capacity(rows);
     for row in sections {
         starts.push(out.vertices.len() as u32);
-        if row.len() == 1 || row.len() == n {
+        if preserve_samples || row.len() == 1 || row.len() == n {
             out.mesh.vertices.extend_from_slice(row);
         } else {
             out.mesh.vertices.extend(resample(row, n, closed_u)?);
@@ -325,9 +387,16 @@ pub fn loft(
     for j in 0..rows - usize::from(!closed_v) {
         let next = (j + 1) % rows;
         let (a, b) = (starts[j], starts[next]);
-        if sections[j].len() > 1 && sections[next].len() > 1 {
-            strip(&mut out, &t, a, b, n, closed_u);
+        if counts[j] > 1 && counts[next] > 1 {
+            crate::profile_ops::sampled_strip(
+                &mut out,
+                &t,
+                (a, counts[j]),
+                (b, counts[next]),
+                closed_u,
+            );
         } else {
+            let n = counts[j].max(counts[next]);
             for i in 0..n - usize::from(!closed_u) {
                 let k = ((i + 1) % n) as u32;
                 let i = i as u32;
@@ -347,7 +416,7 @@ pub fn loft(
         (caps.end(), rows - 1, false, "cap.end"),
     ] {
         if enable && sections[row].len() > 1 {
-            let mut v: Vec<_> = (starts[row]..starts[row] + n as u32).collect();
+            let mut v: Vec<_> = (starts[row]..starts[row] + counts[row] as u32).collect();
             if flip {
                 v.reverse();
             }

@@ -45,6 +45,21 @@ pub struct ProvenanceTable {
 }
 
 impl ProvenanceTable {
+    /// Editing only interns new records. On failure drop that suffix,
+    /// preserving all existing record IDs without copying their strings.
+    pub fn transaction<T>(&mut self, apply: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let n = self.records.len();
+        let result = apply(self);
+        if result.is_err() && self.records.len() > n {
+            self.records.truncate(n);
+            self.buckets.retain(|_, ids| {
+                ids.retain(|id| (id.0 as usize) < n);
+                !ids.is_empty()
+            });
+        }
+        result
+    }
+
     pub fn intern(&mut self, record: ProvenanceRecord) -> Result<ProvenanceId> {
         let mut h = DefaultHasher::new();
         record.hash(&mut h);

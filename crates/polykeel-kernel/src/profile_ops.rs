@@ -185,13 +185,51 @@ pub(crate) fn strip(out: &mut Generated, t: &PolyFace, a: u32, b: u32, n: usize,
         let j = ((i + 1) % n) as u32;
         let i = i as u32;
         let q = [a + i, a + j, b + j, b + i];
-        let [p, r, s, u] = q.map(|i| out.vertices[i as usize]);
-        if (r - p).cross(s - p).normalize_or_zero().dot(u - p).abs() > 1e-8 {
-            out.face(t, [q[0], q[1], q[2]]);
-            out.face(t, [q[0], q[2], q[3]]);
-        } else {
-            out.face(t, q);
+        strip_quad(out, t, q);
+    }
+}
+
+fn strip_quad(out: &mut Generated, t: &PolyFace, q: [u32; 4]) {
+    let [p, r, s, u] = q.map(|i| out.vertices[i as usize]);
+    if (r - p).cross(s - p).normalize_or_zero().dot(u - p).abs() > 1e-8 {
+        out.face(t, [q[0], q[1], q[2]]);
+        out.face(t, [q[0], q[2], q[3]]);
+    } else {
+        out.face(t, q);
+    }
+}
+
+/// Join corresponding phases, keeping both authored sampling densities.
+/// Exact integer comparisons avoid rounding the final seam to a tiny face.
+pub(crate) fn sampled_strip(
+    out: &mut Generated,
+    t: &PolyFace,
+    first: (u32, usize),
+    second: (u32, usize),
+    closed: bool,
+) {
+    let ((a, n), (b, m)) = (first, second);
+    if n == m {
+        strip(out, t, a, b, n, closed);
+        return;
+    }
+    let ends = usize::from(!closed);
+    let (u, v) = (n - ends, m - ends);
+    let (mut i, mut j) = (0, 0);
+    while i < u || j < v {
+        let ai = a + (i % n) as u32;
+        let bj = b + (j % m) as u32;
+        let an = a + ((i + 1) % n) as u32;
+        let bn = b + ((j + 1) % m) as u32;
+        let x = (i + 1) as u64 * v as u64;
+        let y = (j + 1) as u64 * u as u64;
+        match x.cmp(&y) {
+            std::cmp::Ordering::Less => out.face(t, [ai, an, bj]),
+            std::cmp::Ordering::Greater => out.face(t, [ai, bn, bj]),
+            std::cmp::Ordering::Equal => strip_quad(out, t, [ai, an, bn, bj]),
         }
+        i += usize::from(x <= y);
+        j += usize::from(y <= x);
     }
 }
 

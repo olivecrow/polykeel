@@ -38,6 +38,8 @@ struct Payload {
     profile: CheckpointProfile,
     points: Vec<[u64; 3]>,
     faces: Vec<Face>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    loose_edges: BTreeSet<Edge>,
     crease: Vec<(Edge, f64)>,
     hard: BTreeSet<Edge>,
     seams: BTreeSet<Edge>,
@@ -65,6 +67,7 @@ fn encode(
         id: id.into(),
         profile,
         points: g.vertices.iter().copied().map(bits).collect(),
+        loose_edges: g.loose_edges.clone(),
         faces: g
             .faces
             .iter()
@@ -210,6 +213,7 @@ pub fn decode(
         })
         .collect();
     g.mesh.edge_creases = data.crease.into_iter().collect();
+    g.mesh.loose_edges = data.loose_edges;
     g.mesh.hard_edges = data.hard;
     g.mesh.uv_seams = data.seams;
     let topology = g.topology_hash();

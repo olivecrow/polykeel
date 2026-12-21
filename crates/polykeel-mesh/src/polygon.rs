@@ -48,6 +48,8 @@ pub struct ExternalUvStream {
 pub struct PolyMesh {
     pub vertices: Vec<DVec3>,
     pub faces: Vec<PolyFace>,
+    /// Edges with no incident face. Surface half-edges never include wires.
+    pub loose_edges: BTreeSet<Edge>,
     pub edge_creases: BTreeMap<Edge, f64>,
     pub hard_edges: BTreeSet<Edge>,
     pub uv_seams: BTreeSet<Edge>,
@@ -84,8 +86,20 @@ fn at_face(index: usize) -> impl Fn(PolykeelError) -> PolykeelError {
     }
 }
 
+/// Twice the oriented area, evaluated relative to a local origin.
+pub fn area_vector(ids: &[u32], point: impl Fn(u32) -> DVec3) -> DVec3 {
+    let Some(&v) = ids.first() else {
+        return DVec3::ZERO;
+    };
+    let origin = point(v);
+    ids[1..]
+        .windows(2)
+        .map(|p| (point(p[0]) - origin).cross(point(p[1]) - origin))
+        .sum()
+}
+
 impl PolyFace {
-    fn check_indices(&self, vertex_count: usize) -> Result<()> {
+    pub fn check_indices(&self, vertex_count: usize) -> Result<()> {
         if self.vertices.len() < 3 || self.vertices.iter().any(|&v| v as usize >= vertex_count) {
             return Err(InvalidGeometry("invalid polygon indices"));
         }
@@ -97,11 +111,7 @@ impl PolyFace {
 
     // The area vector is twice the oriented area. Subtract a local origin for precision.
     fn area_vector(&self, points: &[DVec3]) -> Result<DVec3> {
-        let origin = points[self.vertices[0] as usize];
-        let mut sum = DVec3::ZERO;
-        for pair in self.vertices[1..].windows(2) {
-            sum += (points[pair[0] as usize] - origin).cross(points[pair[1] as usize] - origin);
-        }
+        let sum = area_vector(&self.vertices, |v| points[v as usize]);
         if !sum.is_finite() {
             return Err(PolykeelError::NonFinite);
         }
@@ -117,6 +127,21 @@ impl PolyFace {
 }
 
 impl PolyMesh {
+    /// Validate connectivity without allocating a half-edge graph.
+    pub fn check_indices(&self) -> Result<()> {
+        for (i, f) in self.faces.iter().enumerate() {
+            f.check_indices(self.vertices.len()).map_err(at_face(i))?;
+        }
+        if self
+            .loose_edges
+            .iter()
+            .any(|&(a, b)| a >= b || b as usize >= self.vertices.len())
+        {
+            return Err(InvalidGeometry("invalid loose edge"));
+        }
+        Ok(())
+    }
+
     /// Rebuild on demand, so public vertex and face edits cannot leave stale twins.
     pub fn adjacency(&self) -> Result<Adjacency> {
         let mut result = Adjacency::default();
@@ -151,14 +176,32 @@ impl PolyMesh {
     }
 
     pub fn compute_vertex_normals(&mut self) -> Result<()> {
-        self.smooth_normals(false)
+        self.smooth_normals(false, None)
     }
 
     pub fn compute_weighted_normals(&mut self) -> Result<()> {
-        self.smooth_normals(true)
+        self.smooth_normals(true, None)
     }
 
-    fn smooth_normals(&mut self, weighted: bool) -> Result<()> {
+    /// Same topology, new positions. Recompute only affected fans with
+    /// explicit normals. Keep flat corners implicit and respect split normals
+    /// even when an earlier smoothing pass left no permanent hard edge.
+    pub fn refresh_moved_normals(&mut self, previous: &[DVec3]) -> Result<()> {
+        if previous.len() != self.vertices.len() {
+            return Err(InvalidGeometry("previous vertex count mismatch"));
+        }
+        if self
+            .faces
+            .iter()
+            .flat_map(|f| &f.corners)
+            .any(|c| c.normal.is_some())
+        {
+            self.smooth_normals(false, Some(previous))?;
+        }
+        Ok(())
+    }
+
+    fn smooth_normals(&mut self, weighted: bool, previous: Option<&[DVec3]>) -> Result<()> {
         let adjacency = self.adjacency()?;
         let edges = &adjacency.half_edges;
         let areas = self
@@ -167,6 +210,23 @@ impl PolyMesh {
             .enumerate()
             .map(|(i, f)| f.area_vector(&self.vertices).map_err(at_face(i)))
             .collect::<Result<Vec<_>>>()?;
+        let changed = previous.map(|old| {
+            self.faces
+                .iter()
+                .map(|f| {
+                    f.vertices.iter().any(|&v| {
+                        let i = v as usize;
+                        self.vertices[i] != old[i]
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let authored = |e: &HalfEdge| {
+            self.faces[e.face]
+                .corners
+                .get(e.corner)
+                .and_then(|c| c.normal)
+        };
         let mut neighbors = vec![[None; 2]; edges.len()];
         let mut contributions = Vec::with_capacity(edges.len());
         for (i, e) in edges.iter().enumerate() {
@@ -175,8 +235,10 @@ impl PolyMesh {
                 && !self.hard_edges.contains(&edge_key(e.vertex, next))
             {
                 let other = edges[twin].next;
-                neighbors[i][0] = Some(other);
-                neighbors[other][1] = Some(i);
+                if previous.is_none() || authored(e) == authored(&edges[other]) {
+                    neighbors[i][0] = Some(other);
+                    neighbors[other][1] = Some(i);
+                }
             }
             let v = &self.faces[e.face].vertices;
             let prev = v[(e.corner + v.len() - 1) % v.len()];
@@ -195,9 +257,11 @@ impl PolyMesh {
                 area.normalize() * angle
             });
         }
-        for face in &mut self.faces {
-            face.corners
-                .resize_with(face.vertices.len(), CornerAttr::default);
+        if previous.is_none() {
+            for face in &mut self.faces {
+                face.corners
+                    .resize_with(face.vertices.len(), CornerAttr::default);
+            }
         }
         let mut visited = vec![false; edges.len()];
         let mut fan = vec![];
@@ -221,6 +285,17 @@ impl PolyMesh {
                 }
                 pos += 1;
             }
+            if let Some(changed) = &changed {
+                let e = &edges[start];
+                if self.faces[e.face]
+                    .corners
+                    .get(e.corner)
+                    .is_none_or(|c| c.normal.is_none())
+                    || !fan.iter().any(|&i| changed[edges[i].face])
+                {
+                    continue;
+                }
+            }
             let normal = sum.try_normalize();
             for &i in &fan {
                 let e = &edges[i];
@@ -240,6 +315,13 @@ impl PolyMesh {
             h.update(&(face.vertices.len() as u64).to_le_bytes());
             for vertex in &face.vertices {
                 h.update(&vertex.to_le_bytes());
+            }
+        }
+        if !self.loose_edges.is_empty() {
+            h.update(b"/loose_edges");
+            for &(a, b) in &self.loose_edges {
+                h.update(&a.to_le_bytes());
+                h.update(&b.to_le_bytes());
             }
         }
         ContentHash(h.finalize().into())
@@ -286,6 +368,9 @@ impl PolyMesh {
     }
 
     pub fn to_trimesh(&self) -> Result<TriMesh> {
+        if !self.loose_edges.is_empty() {
+            self.check_indices()?;
+        }
         self.check_external_uvs()?;
         let mut mesh = TriMesh {
             positions: self.vertices.clone(),
@@ -309,7 +394,7 @@ impl PolyMesh {
         let tolerance =
             Tolerance::default().at(Aabb3::from_points(&self.vertices).map_or(0., Aabb3::diagonal));
         let mut offset = 0;
-        let mut triangles = Vec::new();
+        let mut triangles = smallvec::SmallVec::<[[usize; 3]; 4]>::new();
         for (face_index, face) in self.faces.iter().enumerate() {
             face.check_indices(self.vertices.len())
                 .map_err(at_face(face_index))?;
@@ -318,24 +403,22 @@ impl PolyMesh {
                 .map_err(at_face(face_index))?
                 .normalize();
             let n = face.vertices.len();
-            triangulate(&self.vertices, face, normal, tolerance, &mut triangles)
-                .map_err(at_face(face_index))?;
+            triangulate(
+                &self.vertices,
+                &face.vertices,
+                normal,
+                tolerance,
+                &mut triangles,
+            )
+            .map_err(at_face(face_index))?;
             for &corners in &triangles {
                 let indices = corners.map(|j| face.vertices[j]);
-                let [a, b, c] = indices.map(|v| self.vertices[v as usize]);
-                let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
-                let area2 = (b - a).cross(c - a).length();
-                if area2 <= tolerance * longest {
-                    return Err(PolykeelError::Diagnostic {
-                        code: DiagnosticCode::InvalidGeometry,
-                        message: format!(
-                            "face {face_index}, triangle {}: degenerate triangle (minimum height {:.6e} m <= tolerance {tolerance:.6e} m, area {:.6e} m^2)",
-                            mesh.indices.len(),
-                            area2 / longest,
-                            area2 * 0.5
-                        ),
-                    });
-                }
+                validate_triangle(
+                    indices.map(|v| self.vertices[v as usize]),
+                    tolerance,
+                    face_index,
+                    mesh.indices.len(),
+                )?;
                 mesh.indices.push(indices);
                 mesh.face_provenance.push(face.provenance);
                 mesh.face_materials.push(face.material_slot.clone());
@@ -375,22 +458,63 @@ impl PolyMesh {
     }
 }
 
+/// Identical minimum-height rule for packed triangles, local edits and full
+/// polygon publication. Callers choose the extent of the geometry being checked.
+pub fn validate_triangle(
+    [a, b, c]: [DVec3; 3],
+    tolerance: f64,
+    face_index: usize,
+    triangle: usize,
+) -> Result<()> {
+    let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+    let area2 = (b - a).cross(c - a).length();
+    if !area2.is_finite() || !longest.is_finite() {
+        return Err(PolykeelError::NonFinite);
+    }
+    if area2 <= tolerance * longest {
+        return Err(PolykeelError::Diagnostic {
+            code: DiagnosticCode::InvalidGeometry,
+            message: format!(
+                "face {face_index}, triangle {triangle}: degenerate triangle (minimum height {:.6e} m <= tolerance {tolerance:.6e} m, area {:.6e} m^2)",
+                if longest > 0. { area2 / longest } else { 0. },
+                area2 * 0.5
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Validate a standalone, attribute-free transition quad with the same
+/// polygon checks and ear order as export, without materializing its streams.
+pub fn validate_quad(points: [DVec3; 4], tolerance: f64) -> Result<()> {
+    let ids = [0, 1, 2, 3];
+    let normal = area_vector(&ids, |i| points[i as usize])
+        .try_normalize()
+        .ok_or(InvalidGeometry("degenerate quad"))?;
+    let mut triangles = smallvec::SmallVec::new();
+    triangulate(&points, &ids, normal, tolerance, &mut triangles)?;
+    for (i, corners) in triangles.into_iter().enumerate() {
+        validate_triangle(corners.map(|j| points[j]), tolerance, 0, i)?;
+    }
+    Ok(())
+}
+
 fn triangulate(
     points: &[DVec3],
-    face: &PolyFace,
+    vertices: &[u32],
     normal: DVec3,
     tol: f64,
-    out: &mut Vec<[usize; 3]>,
+    out: &mut smallvec::SmallVec<[[usize; 3]; 4]>,
 ) -> Result<()> {
     out.clear();
-    if face.vertices.len() == 3 {
+    if vertices.len() == 3 {
         out.push([0, 1, 2]);
         return Ok(());
     }
     let axis = normal.abs().max_position();
-    let origin = points[face.vertices[0] as usize];
-    let mut ring = Vec::with_capacity(face.vertices.len());
-    for &v in &face.vertices {
+    let origin = points[vertices[0] as usize];
+    let mut ring = smallvec::SmallVec::<[DVec2; 8]>::with_capacity(vertices.len());
+    for &v in vertices {
         let p = points[v as usize] - origin;
         let distance = p.dot(normal).abs();
         if distance > tol {
@@ -407,7 +531,11 @@ fn triangulate(
     let sign = signed_area(&ring).signum();
     let side =
         |a: usize, b: usize, p: usize| sign * (ring[b] - ring[a]).perp_dot(ring[p] - ring[a]);
-    let mut remaining: Vec<_> = (0..ring.len()).collect();
+    // A midpoint of an oblique edge may be a few ulps off its line. In the
+    // projection, twice the area scales by the dominant normal component.
+    // Skip flat ears and keep every boundary point on a proposed diagonal.
+    let projected = tol * normal[axis].abs();
+    let mut remaining: smallvec::SmallVec<[usize; 8]> = (0..ring.len()).collect();
     // Remaining indices stay sorted, so ties favor the earliest source corner.
     while remaining.len() > 3 {
         let n = remaining.len();
@@ -415,7 +543,8 @@ fn triangulate(
         for (i, &b) in remaining.iter().enumerate() {
             let a = remaining[(i + n - 1) % n];
             let c = remaining[(i + 1) % n];
-            if side(a, b, c) <= 0. {
+            let band = projected * ring[a].distance(ring[c]);
+            if side(a, b, c) <= band {
                 continue;
             }
             if remaining.iter().any(|&p| {
@@ -424,7 +553,7 @@ fn triangulate(
                     && p != c
                     && side(a, b, p) >= 0.
                     && side(b, c, p) >= 0.
-                    && side(c, a, p) >= 0.
+                    && side(c, a, p) >= -band
             }) {
                 continue;
             }

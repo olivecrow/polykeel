@@ -88,7 +88,8 @@ pub(crate) fn corners(b: Aabb3) -> [DVec3; 8] {
 }
 
 impl CameraDirection {
-    fn vector(self) -> Result<DVec3> {
+    /// Unit direction from the target toward the camera.
+    pub fn vector(self) -> Result<DVec3> {
         use CameraDirection::*;
         let v = match self {
             Front => DVec3::Z,
@@ -110,15 +111,18 @@ impl CameraDirection {
 
 impl CameraView {
     /// Directional studio key, fitted once to the same bounds as the camera.
-    pub(crate) fn light_matrix(&self) -> DMat4 {
+    pub(crate) fn light_matrix(&self, direction: DVec3) -> DMat4 {
         let r = self.frame_bounds.diagonal().max(1e-5) * 0.54;
         let rotation = self.view.inverse();
-        let key = rotation
-            .transform_vector3(DVec3::new(-0.74, 0.95, 0.64))
-            .normalize();
-        let up = rotation.transform_vector3(DVec3::Y);
+        let key = rotation.transform_vector3(direction).normalize();
+        let up = rotation.transform_vector3(if direction.y.abs() > 0.9999 {
+            DVec3::Z
+        } else {
+            DVec3::Y
+        });
+        let center = self.frame_bounds.center();
         DMat4::orthographic_rh(-r, r, -r, r, 0.01 * r, 4. * r)
-            * DMat4::look_at_rh(self.target + key * (2. * r), self.target, up)
+            * DMat4::look_at_rh(center + key * (2. * r), center, up)
     }
 
     pub(crate) fn vp(&self) -> DMat4 {
@@ -191,7 +195,11 @@ pub(crate) fn snapshot(cfg: &RenderConfig, bounds: Aabb3) -> Result<CameraSnapsh
     {
         return Err(failed("invalid camera parameters"));
     }
-    let target = bounds.center();
+    let frame = cfg.focus.unwrap_or(bounds);
+    let target = cfg.target.unwrap_or_else(|| frame.center());
+    if !target.is_finite() {
+        return Err(failed("invalid view target"));
+    }
     let scale = bounds.diagonal().max(1e-5);
     let mut views = Vec::new();
     for (direction, viewport) in tiles {
@@ -216,16 +224,20 @@ pub(crate) fn snapshot(cfg: &RenderConfig, bounds: Aabb3) -> Result<CameraSnapsh
         };
         let mut half = scale * 0.001;
         let mut fit = half;
-        let mut depth = 0.0_f64;
-        for point in corners(bounds) {
+        let depth = corners(bounds)
+            .into_iter()
+            .map(|p| (p - target).dot(dir).abs())
+            .fold(0.0, f64::max);
+        let mut frame_depth = 0.0_f64;
+        for point in corners(frame) {
             let d = point - target;
             let radius = (d.dot(right).abs() / aspect).max(d.dot(up).abs()) * (1. + spec.padding);
             half = half.max(radius);
             fit = fit.max(d.dot(dir) + radius / (0.5 * fov).tan());
-            depth = depth.max(d.dot(dir).abs());
+            frame_depth = frame_depth.max(d.dot(dir).abs());
         }
         let distance = spec.distance.unwrap_or_else(|| match projection {
-            Projection::Perspective => fit.max(depth + scale * 0.05),
+            Projection::Perspective => fit.max(frame_depth + frame.diagonal() * 0.05),
             _ => scale * 1.5,
         });
         let eye = target + distance * dir;

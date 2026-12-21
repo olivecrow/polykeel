@@ -6,7 +6,7 @@ use std::{fmt, str::FromStr};
 choices! {
     SelectorDomain { Part, Instance, Feature, FaceGroup, Face, Edge, Vertex, Anchor }
     MappingQuality { Exact, Traced, Projected }
-    BoundsMode { Inside, Intersects }
+    BoundsMode { Inside, Intersects, Center }
     Space { Local, World }
     FalloffCurve { Linear, Smoothstep, Constant }
     DistanceMetric { Euclidean, Connected, Geodesic }
@@ -23,10 +23,35 @@ pub struct SelectorAst {
     pub scope: Option<SelectorScope>,
     #[serde(rename = "where")]
     pub predicate: SelectorExpr,
+    /// Pick the nearest surviving element center before testing the count guard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<DVec3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grow: Option<FaceGrowth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guard: Option<SelectorGuard>,
     #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     pub extensions: Extensions,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct FaceGrowth {
+    /// No bound floods the edge-connected region. Zero retains just the seeds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "wire::opt_angle",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_angle_deg: Option<f64>,
+    #[serde(default)]
+    pub stop_at_material: bool,
+    #[serde(default)]
+    pub stop_at_hard_edge: bool,
+    #[serde(default)]
+    pub stop_at_uv_seam: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -99,6 +124,31 @@ pub struct Semantic {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Geometric {
+    All {},
+    Island {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        vertex: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        edge: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        face: Option<u32>,
+    },
+    Indices {
+        #[serde(deserialize_with = "wire::nonempty_set")]
+        indices: Vec<u32>,
+    },
+    Endpoints {
+        vertices: [u32; 2],
+    },
+    NearPoint {
+        point: DVec3,
+        #[serde(deserialize_with = "wire::nonnegative")]
+        radius: f64,
+    },
+    Sides {
+        count: u32,
+    },
+    Loose {},
     NormalWithin {
         #[serde(deserialize_with = "wire::direction")]
         normal: DVec3,
@@ -170,6 +220,8 @@ pub enum Geometric {
         bounds: Aabb3,
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<BoundsMode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        space: Option<Space>,
     },
     Exposed {
         #[serde(
@@ -242,7 +294,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -257,7 +313,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -273,7 +333,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -288,7 +352,11 @@ pub enum SpatialMask {
         #[serde(deserialize_with = "wire::nonnegative")]
         falloff: f64,
         curve: FalloffCurve,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "mask_metric",
+            skip_serializing_if = "Option::is_none"
+        )]
         distance_metric: Option<DistanceMetric>,
         #[serde(skip_serializing_if = "Option::is_none")]
         invert: Option<bool>,
@@ -459,4 +527,16 @@ impl Serialize for SnapshotTarget {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
     }
+}
+
+fn mask_metric<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<DistanceMetric>, D::Error> {
+    let metric = Option::<DistanceMetric>::deserialize(de)?;
+    if metric == Some(DistanceMetric::Geodesic) {
+        return Err(serde::de::Error::custom(
+            "geodesic requires soft_move.distance_metric, not a spatial mask",
+        ));
+    }
+    Ok(metric)
 }

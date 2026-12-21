@@ -57,6 +57,25 @@ pub struct ManifoldStats {
     pub degenerate_faces: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifoldDefect {
+    Degenerate,
+    Boundary((u32, u32)),
+    NonManifoldEdge((u32, u32)),
+    Winding((u32, u32)),
+    PinchedVertex(u32),
+}
+
+#[derive(Debug, Default)]
+pub struct ManifoldDetail {
+    pub edges: usize,
+    pub components: usize,
+    /// Dense zero-based labels in order of first triangle.
+    pub component: Vec<usize>,
+    /// Representative incident face and exact defective element.
+    pub defects: Vec<(usize, ManifoldDefect)>,
+}
+
 impl ManifoldStats {
     pub fn is_closed_manifold(self) -> bool {
         self.triangles > 0
@@ -72,6 +91,14 @@ fn invalid_index(triangle: usize, vertex: u32) -> PolykeelError {
     PolykeelError::Diagnostic {
         code: DiagnosticCode::InvalidGeometry,
         message: format!("triangle {triangle}: vertex index {vertex} out of bounds"),
+    }
+}
+
+fn hash_stream(h: &mut blake3::Hasher, bytes: &[u8]) {
+    if bytes.len() >= 1024 * 1024 {
+        h.update_with_join::<blake3::join::RayonJoin>(bytes);
+    } else {
+        h.update(bytes);
     }
 }
 
@@ -124,8 +151,12 @@ impl TriMesh {
     fn hash_indices(&self, h: &mut blake3::Hasher) {
         h.update(&(self.positions.len() as u64).to_le_bytes());
         h.update(&(self.indices.len() as u64).to_le_bytes());
-        for i in self.indices.iter().flatten() {
-            h.update(&i.to_le_bytes());
+        if cfg!(target_endian = "little") {
+            hash_stream(h, bytemuck::cast_slice(&self.indices));
+        } else {
+            for i in self.indices.iter().flatten() {
+                h.update(&i.to_le_bytes());
+            }
         }
     }
 
@@ -140,11 +171,19 @@ impl TriMesh {
         let mut h = blake3::Hasher::new();
         h.update(b"TriMesh/geometry/v1");
         self.hash_indices(&mut h);
-        for p in &self.positions {
-            for v in p.to_array() {
+        // Bulk reads preserve the v1 stream on little endian hosts. Signed
+        // zero must hash like positive zero; keep the canonical scalar path
+        // for exceptional lanes and non-native byte order.
+        let values: &[f64] = bytemuck::cast_slice(&self.positions);
+        let mut start = 0;
+        for (i, &v) in values.iter().enumerate() {
+            if cfg!(target_endian = "big") || !v.is_finite() || v.to_bits() == (-0.0f64).to_bits() {
+                hash_stream(&mut h, bytemuck::cast_slice(&values[start..i]));
                 hash_f64_canonical(&mut h, v)?;
+                start = i + 1;
             }
         }
+        hash_stream(&mut h, bytemuck::cast_slice(&values[start..]));
         Ok(ContentHash(h.finalize().into()))
     }
 
@@ -186,6 +225,16 @@ impl TriMesh {
     }
 
     pub fn check_manifold_stats(&self) -> Result<ManifoldStats> {
+        self.manifold(None)
+    }
+
+    pub fn analyze_manifold(&self) -> Result<(ManifoldStats, ManifoldDetail)> {
+        let mut detail = ManifoldDetail::default();
+        let stats = self.manifold(Some(&mut detail))?;
+        Ok((stats, detail))
+    }
+
+    fn manifold(&self, mut detail: Option<&mut ManifoldDetail>) -> Result<ManifoldStats> {
         // Each corner begins in its own fan. Join the two endpoint pairs at a shared
         // edge, so two otherwise closed shells pinched at a vertex are detected.
         fn root(parent: &mut [usize], mut i: usize) -> usize {
@@ -200,6 +249,9 @@ impl TriMesh {
             ..Default::default()
         };
         let mut parent: Vec<_> = (0..3 * self.indices.len()).collect();
+        if let Some(d) = detail.as_deref_mut() {
+            d.component = (0..self.indices.len()).collect();
+        }
         let mut edges = HashMap::new();
         let tolerance = Tolerance::default().at(self.compute_aabb().map_or(0., Aabb3::diagonal));
         for (face, &tri) in self.indices.iter().enumerate() {
@@ -211,6 +263,9 @@ impl TriMesh {
             }
             if area2 <= longest * tolerance {
                 stats.degenerate_faces += 1;
+                if let Some(d) = detail.as_deref_mut() {
+                    d.defects.push((face, ManifoldDefect::Degenerate));
+                }
             }
             for i in 0..3 {
                 let j = (i + 1) % 3;
@@ -221,6 +276,11 @@ impl TriMesh {
                 }
                 let (first, counts) = edges.entry(edge_key(u, v)).or_insert((pair, [0usize; 2]));
                 if *first != pair {
+                    if let Some(d) = detail.as_deref_mut() {
+                        let from = root(&mut d.component, face);
+                        let to = root(&mut d.component, first[0] / 3);
+                        d.component[from] = to;
+                    }
                     for k in 0..2 {
                         let from = root(&mut parent, pair[k]);
                         parent[from] = root(&mut parent, first[k]);
@@ -229,20 +289,64 @@ impl TriMesh {
                 counts[usize::from(u > v)] += 1;
             }
         }
-        for (_, [forward, backward]) in edges.into_values() {
-            match forward + backward {
-                1 => stats.boundary_edges += 1,
-                2 if forward != backward => stats.inconsistent_winding += 1,
-                2 => (),
-                _ => stats.non_manifold_edges += 1,
+        if let Some(d) = detail.as_deref_mut() {
+            d.edges = edges.len();
+            for i in 0..d.component.len() {
+                d.component[i] = root(&mut d.component, i);
+            }
+            let mut ids = vec![usize::MAX; d.component.len()];
+            for label in &mut d.component {
+                if ids[*label] == usize::MAX {
+                    ids[*label] = d.components;
+                    d.components += 1;
+                }
+                *label = ids[*label];
+            }
+        }
+        for (edge, (pair, [forward, backward])) in edges {
+            let kind = match forward + backward {
+                1 => {
+                    stats.boundary_edges += 1;
+                    ManifoldDefect::Boundary(edge)
+                }
+                2 if forward != backward => {
+                    stats.inconsistent_winding += 1;
+                    ManifoldDefect::Winding(edge)
+                }
+                2 => continue,
+                _ => {
+                    stats.non_manifold_edges += 1;
+                    ManifoldDefect::NonManifoldEdge(edge)
+                }
+            };
+            if let Some(d) = detail.as_deref_mut() {
+                d.defects.push((pair[0] / 3, kind));
             }
         }
         let mut fans = vec![0u8; self.positions.len()];
         for (i, p) in parent.into_iter().enumerate() {
             if i == p {
                 let vertex = self.indices[i / 3][i % 3] as usize;
+                if fans[vertex] == 1
+                    && let Some(d) = detail.as_deref_mut()
+                {
+                    d.defects
+                        .push((i / 3, ManifoldDefect::PinchedVertex(vertex as u32)));
+                }
                 fans[vertex] = fans[vertex].saturating_add(1);
             }
+        }
+        if let Some(d) = detail {
+            d.defects.sort_unstable_by_key(|&(face, kind)| {
+                let (tag, a, b) = match kind {
+                    ManifoldDefect::Degenerate => (0, 0, 0),
+                    ManifoldDefect::Boundary((a, b)) => (1, a, b),
+                    ManifoldDefect::NonManifoldEdge((a, b)) => (2, a, b),
+                    ManifoldDefect::Winding((a, b)) => (3, a, b),
+                    ManifoldDefect::PinchedVertex(a) => (4, a, a),
+                };
+                (face, tag, a, b)
+            });
         }
         stats.non_manifold_vertices = fans.into_iter().filter(|&count| count > 1).count();
         Ok(stats)
@@ -323,7 +427,9 @@ impl TriMesh {
         Ok(())
     }
 
-    fn reverse_order(&mut self) {
+    /// Reverse all corner streams together after a reflected placement.
+    /// Normals have already been transformed by the inverse transpose.
+    pub fn reverse_order(&mut self) {
         for tri in &mut self.indices {
             tri.swap(1, 2);
         }

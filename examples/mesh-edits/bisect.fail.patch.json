@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "scene_id": "Bisect",
+  "base_revision": 1,
+  "operation_id": "fail_bisect",
+  "ops": [
+    {
+      "op": "set_modifier_parameter",
+      "part": "block",
+      "modifier_id": "bisect.1",
+      "path": "point",
+      "value": [
+        2,
+        0,
+        0
+      ]
+    }
+  ]
+}

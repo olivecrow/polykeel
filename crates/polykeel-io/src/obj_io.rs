@@ -1,6 +1,6 @@
 use crate::{
-    ExportMeshPart, ExportPreset, ExportRequest, ImportedMesh, Result, invalid, read,
-    relative_file,
+    ABSENT, ExportMeshPart, ExportPreset, ExportRequest, ImportedMesh, Result, SourceLayout,
+    Surface, invalid, read, relative_file,
     texture_io::{TextureTransform, albedo},
     types::normal,
     write,
@@ -264,7 +264,29 @@ fn number(value: Option<&str>) -> Result<f64> {
     Ok(v)
 }
 
-fn read_mtl(path: &Path, materials: &mut BTreeMap<String, MaterialDef>) -> Result<()> {
+fn material_path(
+    base: &Path,
+    name: &str,
+    review: Option<&mut SourceLayout>,
+) -> Result<Option<PathBuf>> {
+    if let Some(layout) = review {
+        let file = crate::companion(base, name)?;
+        if file.is_none() {
+            layout
+                .warnings
+                .push(format!("Missing material dependency: {name}"));
+        }
+        Ok(file)
+    } else {
+        relative_file(base, name).map(Some)
+    }
+}
+
+fn read_mtl(
+    path: &Path,
+    materials: &mut BTreeMap<String, MaterialDef>,
+    mut review: Option<&mut SourceLayout>,
+) -> Result<()> {
     let text = String::from_utf8(read(path)?).map_err(invalid)?;
     let mut current = None;
     for line in text.lines() {
@@ -292,7 +314,9 @@ fn read_mtl(path: &Path, materials: &mut BTreeMap<String, MaterialDef>) -> Resul
             }
             "d" => material.base_color.get_or_insert([1.; 4])[3] = number(args.next())?,
             "map_Kd" if !value.starts_with('-') => {
-                let file = relative_file(path, value)?;
+                let Some(file) = material_path(path, value, review.as_deref_mut())? else {
+                    continue;
+                };
                 material.textures.insert(
                     TextureSlot::Albedo,
                     TextureBinding {
@@ -309,8 +333,50 @@ fn read_mtl(path: &Path, materials: &mut BTreeMap<String, MaterialDef>) -> Resul
 }
 
 pub fn import_obj(path: &Path) -> Result<ImportedMesh> {
+    read_obj(path, None)
+}
+
+// Triangular sources already have an authoritative order. Retain invalid
+// triangles for QA. Authored n-gons still use the polygon triangulator.
+fn review_corners(vertices: &[DVec3], face: &PolyFace, out: &mut Vec<[usize; 3]>) -> Result<()> {
+    out.clear();
+    if face.vertices.len() == 3 {
+        out.push([0, 1, 2]);
+        return Ok(());
+    }
+    face.check_indices(vertices.len())?;
+    let points = face
+        .vertices
+        .iter()
+        .map(|&i| vertices[i as usize])
+        .collect();
+    let mut local = face.clone();
+    local.vertices = (0..face.vertices.len() as u32).collect();
+    let tri = PolyMesh {
+        vertices: points,
+        faces: vec![local],
+        ..Default::default()
+    }
+    .to_trimesh()?;
+    out.extend(tri.indices.iter().map(|t| t.map(|x| x as usize)));
+    Ok(())
+}
+
+pub(crate) fn read_obj(path: &Path, mut review: Option<&mut SourceLayout>) -> Result<ImportedMesh> {
     let text = String::from_utf8(read(path)?).map_err(invalid)?;
     let mut poly = PolyMesh::default();
+    let mut ordered = TriMesh::default();
+    let mut surface = Surface {
+        part: "asset".into(),
+        ..Default::default()
+    };
+    let mut label_changed = true;
+    let mut triangles = Vec::new();
+    let mut refs = Vec::new();
+    let mut scratch: Option<PolyFace> = None;
+    let mut source_face = 0;
+    let mut material_ids = BTreeMap::new();
+    let mut ordered_uvs = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
     let mut face_uvs = Vec::new();
@@ -321,9 +387,25 @@ pub fn import_obj(path: &Path) -> Result<ImportedMesh> {
         let line = line.split('#').next().unwrap_or("").trim();
         let mut words = line.split_whitespace();
         match words.next() {
+            Some(kind @ ("o" | "g")) if review.is_some() => {
+                let label = line[kind.len()..].trim();
+                if kind == "o" {
+                    surface.part = if label.is_empty() {
+                        "asset".into()
+                    } else {
+                        label.to_owned()
+                    };
+                } else {
+                    surface.group = (!label.is_empty() && label != "off").then(|| label.to_owned());
+                }
+                label_changed = true;
+            }
             Some("mtllib") => {
-                let mtl = relative_file(path, line["mtllib".len()..].trim())?;
-                read_mtl(&mtl, &mut materials)?;
+                if let Some(mtl) =
+                    material_path(path, line["mtllib".len()..].trim(), review.as_deref_mut())?
+                {
+                    read_mtl(&mtl, &mut materials, review.as_deref_mut())?;
+                }
             }
             Some(kind @ ("v" | "vn")) => {
                 let p = DVec3::new(
@@ -332,10 +414,12 @@ pub fn import_obj(path: &Path) -> Result<ImportedMesh> {
                     number(words.next())?,
                 );
                 if kind == "vn" {
-                    normals.push(
+                    normals.push(if review.is_some() {
+                        p
+                    } else {
                         p.try_normalize()
-                            .ok_or_else(|| invalid("zero OBJ normal"))?,
-                    );
+                            .ok_or_else(|| invalid("zero OBJ normal"))?
+                    });
                 } else {
                     poly.vertices.push(p);
                 }
@@ -349,24 +433,36 @@ pub fn import_obj(path: &Path) -> Result<ImportedMesh> {
                 if name.is_empty() {
                     return Err(invalid("missing OBJ material"));
                 }
+                scratch = None;
                 let next = names.len();
+                if review.is_some() {
+                    surface.material_index =
+                        Some(*material_ids.entry(name.clone()).or_insert(next));
+                    surface.material = Some(name.clone());
+                    label_changed = true;
+                }
                 slot = names
                     .entry(name.clone())
-                    .or_insert(
+                    .or_insert(if review.is_some() {
+                        MaterialSlotId::new(format!("slot_{next}"))?
+                    } else {
                         MaterialSlotId::new(name)
-                            .or_else(|_| MaterialSlotId::new(format!("material_{next}")))?,
-                    )
+                            .or_else(|_| MaterialSlotId::new(format!("material_{next}")))?
+                    })
                     .clone();
             }
             Some("f") => {
-                let mut face = PolyFace {
-                    vertices: Vec::new(),
+                // Review streams straight to triangles. Reuse the temporary
+                // loop, including its allocation, across adjacent OBJ faces.
+                let mut face = scratch.take().unwrap_or_else(|| PolyFace {
+                    vertices: Vec::with_capacity(4),
                     corners: Vec::new(),
                     material_slot: slot.clone(),
                     face_group: None,
                     provenance: ProvenanceId(0),
-                };
+                });
                 let mut coords = Vec::new();
+                refs.clear();
                 for word in words {
                     let mut fields = word.split('/');
                     let v = index(fields.next().unwrap_or(""), poly.vertices.len())?;
@@ -384,29 +480,84 @@ pub fn import_obj(path: &Path) -> Result<ImportedMesh> {
                     if fields.next().is_some() {
                         return Err(invalid("invalid OBJ face"));
                     }
+                    if review.is_some() {
+                        refs.push([
+                            uv.map_or(ABSENT, |i| i as u32),
+                            n.map_or(ABSENT, |i| i as u32),
+                        ]);
+                        continue;
+                    }
                     coords.push(uv.map(|i| uvs[i]));
                     face.corners.push(CornerAttr {
                         normal: n.map(|i| normals[i]),
                         ..Default::default()
                     });
                 }
-                poly.faces.push(face);
-                face_uvs.push(coords);
+                if let Some(layout) = review.as_deref_mut() {
+                    review_corners(&poly.vertices, &face, &mut triangles)?;
+                    if label_changed {
+                        surface.first = ordered.indices.len();
+                        layout.surfaces.push(surface.clone());
+                        label_changed = false;
+                    }
+                    layout.surfaces.last_mut().unwrap().triangles += triangles.len();
+                    for &corners in &triangles {
+                        let idx = corners.map(|j| face.vertices[j]);
+                        let mut normal = None;
+                        ordered.indices.push(idx);
+                        ordered.face_materials.push(slot.clone());
+                        ordered.sources.push(polykeel_mesh::TriangleSource {
+                            face: source_face,
+                            corners: corners.map(|i| i as u32),
+                        });
+                        for j in corners {
+                            let [u, n] = refs[j];
+                            layout.corner_refs.push([u, n]);
+                            ordered_uvs.push((u != ABSENT).then(|| uvs[u as usize]));
+                            ordered.corner_normals.push(if n != ABSENT {
+                                normals[n as usize]
+                            } else {
+                                *normal.get_or_insert_with(|| {
+                                    let [a, b, c] = idx.map(|i| poly.vertices[i as usize]);
+                                    (b - a).cross(c - a).normalize_or_zero()
+                                })
+                            });
+                        }
+                    }
+                    source_face += 1;
+                    face.vertices.clear();
+                    scratch = Some(face);
+                } else {
+                    poly.faces.push(face);
+                    face_uvs.push(coords);
+                }
             }
             _ => {}
         }
     }
-    let mut mesh = poly.to_trimesh()?;
-    mesh.face_provenance.clear();
     let mut streams = BTreeMap::new();
-    if face_uvs.iter().flatten().any(Option::is_some) {
-        let uv = mesh
-            .sources
-            .iter()
-            .flat_map(|s| s.corners.map(|c| face_uvs[s.face as usize][c as usize]))
-            .collect();
-        streams.insert("uv0".into(), uv);
-    }
+    let mesh = if let Some(layout) = review {
+        layout.format = "obj";
+        layout.uv_records = uvs.len();
+        layout.normal_records = normals.len();
+        ordered.positions = poly.vertices;
+        if ordered_uvs.iter().any(Option::is_some) {
+            streams.insert("uv0".into(), ordered_uvs);
+        }
+        ordered
+    } else {
+        let mut mesh = poly.to_trimesh()?;
+        mesh.face_provenance.clear();
+        if face_uvs.iter().flatten().any(Option::is_some) {
+            let uv = mesh
+                .sources
+                .iter()
+                .flat_map(|s| s.corners.map(|c| face_uvs[s.face as usize][c as usize]))
+                .collect();
+            streams.insert("uv0".into(), uv);
+        }
+        mesh
+    };
     let mut result = ImportedMesh::new(mesh, streams)?;
     for (name, slot) in names {
         if let Some(def) = materials.remove(&name) {

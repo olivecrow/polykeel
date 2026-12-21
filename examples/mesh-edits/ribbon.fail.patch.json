@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "scene_id": "Ribbon",
+  "base_revision": 1,
+  "operation_id": "fail_ribbon",
+  "ops": [
+    {
+      "op": "set_modifier_parameter",
+      "part": "band",
+      "modifier_id": "project_vertices.1",
+      "path": "keep_on_miss",
+      "value": false
+    }
+  ]
+}

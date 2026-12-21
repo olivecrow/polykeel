@@ -26,6 +26,22 @@ fn ensure_free(path: &Path) -> Result<()> {
     }
 }
 impl Stage {
+    pub fn save_scene(session: &polykeel_engine::Session, path: &Path) -> Result<Vec<String>> {
+        ensure_free(path)?;
+        let stage = Self::new(path)?;
+        let files = session
+            .write_scene_bundle(stage.path())
+            .map_err(|e| Failure::runtime("SCENE_SAVE", e))?;
+        stage.finish()?;
+        Ok(files)
+    }
+    fn finish(mut self) -> Result<()> {
+        check_cancel()?;
+        ensure_free(&self.destination)?;
+        fs::rename(&self.dir, &self.destination)?;
+        self.committed = true;
+        Ok(())
+    }
     pub fn for_job(job: &Job) -> Result<Option<Self>> {
         let Some(path) = &job.output else {
             return Ok(None);
@@ -34,6 +50,9 @@ impl Stage {
         if job.preview {
             return Ok(None);
         }
+        Self::new(path).map(Some)
+    }
+    fn new(path: &Path) -> Result<Self> {
         let parent = path.parent().ok_or_else(|| {
             Failure::invalid("INVALID_OUTPUT", "Expected a new directory").at("output_dir")
         })?;
@@ -48,16 +67,16 @@ impl Stage {
             std::process::id()
         ));
         fs::create_dir(&dir)?;
-        Ok(Some(Self {
+        Ok(Self {
             dir,
-            destination: path.clone(),
+            destination: path.to_path_buf(),
             committed: false,
-        }))
+        })
     }
     pub fn path(&self) -> &Path {
         &self.dir
     }
-    pub fn publish(mut self, job: &Job, report: &Report) -> Result<Vec<Value>> {
+    pub fn publish(self, job: &Job, report: &Report) -> Result<Vec<Value>> {
         check_cancel()?;
         let mut files = Vec::new();
         list(&self.dir, &self.dir, &mut files)?;
@@ -85,10 +104,7 @@ impl Stage {
         out.write_all(manifest.to_string().as_bytes())?;
         out.sync_all()?;
         drop(out);
-        check_cancel()?;
-        ensure_free(&self.destination)?;
-        fs::rename(&self.dir, &self.destination)?;
-        self.committed = true;
+        self.finish()?;
         compact.push(json!({"kind":"manifest","path":MANIFEST}));
         Ok(compact)
     }

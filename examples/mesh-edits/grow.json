@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "scene_id": "Grow",
+  "units": "m",
+  "nodes": {
+    "strip.geometry": {
+      "op": "poly_build",
+      "vertices": [
+        [
+          -0.2,
+          0,
+          0.0
+        ],
+        [
+          0.2,
+          0,
+          0.0
+        ],
+        [
+          -0.2,
+          0,
+          0.5
+        ],
+        [
+          0.2,
+          0,
+          0.5
+        ],
+        [
+          -0.2,
+          0,
+          1.0
+        ],
+        [
+          0.2,
+          0,
+          1.0
+        ],
+        [
+          -0.2,
+          0,
+          1.5
+        ],
+        [
+          0.2,
+          0,
+          1.5
+        ],
+        [
+          -0.2,
+          0,
+          2.0
+        ],
+        [
+          0.2,
+          0,
+          2.0
+        ]
+      ],
+      "faces": [
+        [
+          0,
+          2,
+          3,
+          1
+        ],
+        [
+          2,
+          4,
+          5,
+          3
+        ],
+        [
+          4,
+          6,
+          7,
+          5
+        ],
+        [
+          6,
+          8,
+          9,
+          7
+        ]
+      ],
+      "face_tags": [
+        [
+          "start"
+        ],
+        [],
+        [],
+        []
+      ]
+    }
+  },
+  "parts": {
+    "strip": {
+      "geometry": "strip.geometry",
+      "material_overrides": [
+        {
+          "selector": {
+            "domain": "face",
+            "where": {
+              "semantic": {
+                "tag": "start"
+              }
+            },
+            "grow": {
+              "steps": 1,
+              "stop_at_material": false,
+              "stop_at_hard_edge": false,
+              "stop_at_uv_seam": false
+            },
+            "guard": {
+              "expected_count": 2
+            }
+          },
+          "material": "accent"
+        }
+      ]
+    }
+  },
+  "materials": {
+    "accent": {
+      "base_color": [
+        0.9,
+        0.3,
+        0.1,
+        1
+      ]
+    }
+  }
+}

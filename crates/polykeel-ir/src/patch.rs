@@ -20,7 +20,9 @@ choices! {
         Space, Radius, Falloff, Curve, DistanceMetric, Distance,
         Scope, MaxDisplacement, Width, Segments, WeightedNormals, Breakup, ClampOverlap,
         Profile, Channel, TileSize, Origin, Axis, RotateDeg,
-        Output, FlipU, FlipV
+        Output, FlipU, FlipV, Path, Source, Tolerance, TargetParts, MaxDistance,
+        NormalOffset, KeepOnMiss, First, Second, Reverse, Material, Tag,
+        Point, Normal, Keep, Cap, CapMaterial, Coplanar
     }
     #[derive(Default)]
     ValidationScope { #[default] Affected, All }
@@ -115,6 +117,8 @@ pub struct ValidateRequest {
 #[serde(deny_unknown_fields)]
 pub struct InspectRequest {
     pub target: CaptureTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look_at: Option<DVec3>,
     #[serde(
         default,
         deserialize_with = "wire::opt_required_names",
@@ -325,6 +329,44 @@ pub enum PatchOp {
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },
+    Override {
+        target: String,
+        field: String,
+        value: Value,
+    },
+    RevertOverride {
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+    },
+    ApplyOverride {
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        to: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_hash: Option<ContentHash>,
+    },
+    MakeUnique {
+        target: String,
+        #[serde(deserialize_with = "wire::id")]
+        name: String,
+    },
+    CreateVariant {
+        target: String,
+        #[serde(deserialize_with = "wire::id")]
+        name: String,
+    },
+    Unpack {
+        target: String,
+    },
+    UnpackAll {
+        target: String,
+    },
+    EditGroup {
+        target: String,
+        ops: Vec<PatchOp>,
+    },
     SetReference {
         reference: SceneInstanceId,
         value: SceneReferenceDef,
@@ -427,55 +469,6 @@ pub enum PatchOp {
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },
-    UvProject {
-        part: PartId,
-        #[serde(deserialize_with = "wire::id")]
-        channel: String,
-        method: UvMethod,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tile_size: Option<TileSize>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        origin: Option<DVec3>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        axis: Option<ProjectionAxis>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        rotate_deg: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        space: Option<Space>,
-        output: UvOutput,
-        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
-        extensions: Extensions,
-    },
-    UvTransform {
-        part: PartId,
-        #[serde(deserialize_with = "wire::id")]
-        channel: String,
-        #[serde(
-            default,
-            deserialize_with = "wire::opt_scale2",
-            skip_serializing_if = "Option::is_none"
-        )]
-        scale: Option<DVec2>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        offset: Option<DVec2>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        rotate_deg: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        flip_u: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        flip_v: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pivot: Option<DVec2>,
-        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
-        extensions: Extensions,
-    },
-    ResetUvTransform {
-        part: PartId,
-        #[serde(deserialize_with = "wire::id")]
-        channel: String,
-        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
-        extensions: Extensions,
-    },
     FreezeModifiers {
         part: PartId,
         through: ModifierId,
@@ -529,6 +522,9 @@ pub enum CaptureTarget {
     Snapshot(SnapshotTarget),
     Element(ElementRef),
     Parts(#[serde(deserialize_with = "wire::nonempty_set")] Vec<PartId>),
+    /// Evaluated placement paths, distinct from local IDs and element handles.
+    Path(#[serde(deserialize_with = "wire::capture_path")] String),
+    Paths(#[serde(deserialize_with = "wire::capture_paths")] Vec<String>),
     Selector(Box<SelectorAst>),
     Anchor(AnchorRef),
     Feature {
@@ -581,6 +577,11 @@ pub enum ViewDistance {
 }
 
 impl InspectRequest {
+    pub fn from_value(v: serde_json::Value) -> Result<Self, PolykeelError> {
+        let request: Self = wire::from_value(v)?;
+        request.validate()?;
+        Ok(request)
+    }
     pub fn parse_json(input: &str) -> Result<Self, PolykeelError> {
         let request: Self = wire::parse(input)?;
         request.validate()?;
@@ -605,7 +606,25 @@ impl InspectRequest {
     }
 
     fn check_target(&self, scene: &SceneDocument) -> Result<(), PolykeelError> {
+        // Linked children are available only after evaluation. Check the
+        // local placement here, then resolve the full path against the world.
+        let check_path = |path: &str| -> Result<(), PolykeelError> {
+            if let Some((root, child)) = path.split_once('/') {
+                if scene.references.contains_key(&SceneInstanceId::new(root)?) {
+                    return Ok(());
+                }
+                let id = InstanceId::new(child)?;
+                if lookup(&scene.instances, &id, "instance")?.part.as_str() != root {
+                    return Err(invalid("wrong instance for capture target"));
+                }
+                Ok(())
+            } else {
+                scene.part(&PartId::new(path)?).map(drop)
+            }
+        };
         let (part, instance) = match &self.target {
+            CaptureTarget::Path(path) => return check_path(path),
+            CaptureTarget::Paths(paths) => return paths.iter().try_for_each(|p| check_path(p)),
             CaptureTarget::Snapshot(s) => (&s.part, &s.instance),
             CaptureTarget::Element(e) => (&e.part, &e.instance),
             CaptureTarget::Selector(s) => return scene.selector(s),
@@ -631,6 +650,13 @@ impl InspectRequest {
 impl PatchRequest {
     pub fn parse_json(input: &str) -> Result<Self, PolykeelError> {
         let request: Self = wire::parse(input)?;
+        request.validate_syntax()?;
+        Ok(request)
+    }
+
+    /// Decode the object already parsed by a protocol envelope.
+    pub fn from_value(v: serde_json::Value) -> Result<Self, PolykeelError> {
+        let request: Self = wire::from_value(v)?;
         request.validate_syntax()?;
         Ok(request)
     }
@@ -682,15 +708,13 @@ impl PatchRequest {
                     (None, None, Some(values)) if !values.is_empty() => {}
                     _ => return Err(invalid("use path and value or nonempty params")),
                 },
-                UvTransform {
-                    scale: None,
-                    offset: None,
-                    rotate_deg: None,
-                    flip_u: None,
-                    flip_v: None,
-                    ..
-                } => return Err(invalid("empty uv_transform")),
-                SetTexture { texture, .. } => texture.validate()?,
+                SetTexture { slot, texture, .. } => {
+                    if *slot != TextureSlot::Albedo {
+                        return Err(invalid("use inspect_asset to review existing PBR maps"));
+                    }
+                    texture.require_albedo()?;
+                    texture.validate()?;
+                }
                 CollapseModifiers {
                     confirm_destructive: false,
                     ..
@@ -700,6 +724,11 @@ impl PatchRequest {
             if let InsertModifier { part, modifier, .. } | ReplaceModifier { part, modifier, .. } =
                 op
             {
+                if modifier.legacy_surface() {
+                    return Err(invalid(
+                        "UV authoring is unavailable. Use an external corner attachment.",
+                    ));
+                }
                 modifier.validate_syntax()?;
                 let check = |target: &EditTarget| -> Result<(), PolykeelError> {
                     if !matches!(target, EditTarget::Selector(_))
@@ -756,12 +785,7 @@ impl PatchRequest {
                         .remove(part)
                         .ok_or_else(|| invalid(format!("missing part {part}")))?;
                 }
-                SetTransform { part, .. }
-                | DetachUv { part, .. }
-                | UvProject { part, .. }
-                | UvTransform { part, .. }
-                | ResetUvTransform { part, .. }
-                | ThawCheckpoint { part, .. } => {
+                SetTransform { part, .. } | DetachUv { part, .. } | ThawCheckpoint { part, .. } => {
                     candidate.part(part)?;
                 }
                 SetMaterial { part, material, .. } => {
@@ -790,6 +814,27 @@ impl PatchRequest {
                         .get_mut(layer)
                         .ok_or_else(|| invalid(format!("missing layer {layer}")))?
                         .enabled = *enabled;
+                }
+                // Resolving a placement requires the source files. The engine
+                // checks these ops against the evolving transaction, in order.
+                Override { .. }
+                | ApplyOverride { .. }
+                | RevertOverride { .. }
+                | Unpack { .. }
+                | UnpackAll { .. }
+                | EditGroup { .. } => {}
+                MakeUnique { name, target } | CreateVariant { name, target } => {
+                    // Subsequent set_reference ops in this transaction can
+                    // already place the newly declared root resource.
+                    if !target.contains('/')
+                        && candidate
+                            .to_mut()
+                            .resources
+                            .insert(name.clone(), ResourceDef::prefab(name))
+                            .is_some()
+                    {
+                        return Err(invalid(format!("duplicate resource {name}")));
+                    }
                 }
                 SetReference {
                     reference, value, ..

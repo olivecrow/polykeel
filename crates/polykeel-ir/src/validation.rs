@@ -54,17 +54,56 @@ impl TextureBinding {
 
 impl SelectorAst {
     pub fn validate(&self) -> Result {
+        if self.grow.is_some() && self.domain != SelectorDomain::Face {
+            return Err(invalid("grow requires a face selector"));
+        }
+        if self.nearest.is_some()
+            && !matches!(
+                self.domain,
+                SelectorDomain::Face | SelectorDomain::Vertex | SelectorDomain::Edge
+            )
+        {
+            return Err(invalid("nearest requires a vertex, edge or face domain"));
+        }
         if let Some(ExpectedCount::Range { min, max }) =
             self.guard.as_ref().and_then(|g| g.expected_count.as_ref())
             && min > max
         {
             return Err(invalid("inverted selector count"));
         }
+        self.predicate.check_domain(self.domain)?;
         self.predicate.visit(None)
     }
 }
 
 impl SelectorExpr {
+    fn check_domain(&self, d: SelectorDomain) -> Result {
+        use SelectorDomain as D;
+        match self {
+            Self::Geometric(g) => {
+                let valid = match g {
+                    Geometric::Endpoints { .. } => d == D::Edge,
+                    Geometric::Sides { .. } => d == D::Face,
+                    Geometric::Loose {} => matches!(d, D::Vertex | D::Edge),
+                    Geometric::Island { .. }
+                    | Geometric::NearPoint { .. }
+                    | Geometric::Indices { .. } => matches!(d, D::Vertex | D::Edge | D::Face),
+                    _ => true,
+                };
+                if !valid {
+                    return Err(invalid("predicate does not apply to this element domain"));
+                }
+            }
+            Self::And(items) | Self::Or(items) => {
+                for p in items {
+                    p.check_domain(d)?;
+                }
+            }
+            Self::Not(child) => child.check_domain(d)?,
+            _ => {}
+        }
+        Ok(())
+    }
     fn visit(&self, scene: Option<&SceneDocument>) -> Result {
         match self {
             Self::Semantic(s) => {
@@ -81,6 +120,22 @@ impl SelectorExpr {
                 }
             }
             Self::Geometric(g) => match g {
+                Geometric::Island { vertex, edge, face }
+                    if [vertex, edge, face].iter().filter(|x| x.is_some()).count() != 1 =>
+                {
+                    return Err(invalid(
+                        "island requires exactly one vertex, edge or face seed",
+                    ));
+                }
+                Geometric::Endpoints { vertices: [a, b] } if a == b => {
+                    return Err(invalid("identical endpoints"));
+                }
+                Geometric::Sides { count } if *count < 3 => {
+                    return Err(invalid("a polygon requires three sides"));
+                }
+                Geometric::Bounds { bounds, .. } if bounds.min.cmpgt(bounds.max).any() => {
+                    return Err(invalid("inverted bounds"));
+                }
                 Geometric::Area { min, max }
                 | Geometric::Length { min, max }
                 | Geometric::Crease { min, max } => {
@@ -507,7 +562,23 @@ impl SceneDocument {
             self.material(i.material.as_ref(), &[])?;
         }
         for r in self.references.values() {
-            self.resource(&r.resource, ResourceKind::Scene)?
+            if let Some(local) = &r.local {
+                if !r.resource.is_empty() || !r.overrides.is_empty() {
+                    return Err(invalid(
+                        "a local group cannot reference a source or own overrides",
+                    ));
+                }
+                local.validate_references()?;
+            } else {
+                self.resource(&r.resource, ResourceKind::Scene)?;
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for item in &r.overrides {
+                if !seen.insert((&item.target, &item.field)) || item.field.is_empty() {
+                    return Err(invalid("duplicate or empty override field"));
+                }
+                wire::checked_path(&item.target)?;
+            }
         }
         for name in self.active_layers.iter().flatten() {
             lookup(&self.layers, name, "layer")?;
@@ -633,6 +704,33 @@ impl SceneDocument {
             }
             m.validate_syntax()?;
             match m {
+                ModifierDef::TransferSurface { source_part, .. } => {
+                    if id == source_part {
+                        return Err(invalid("transfer_surface requires a different source part"));
+                    }
+                    self.part(source_part)?;
+                    if m.enabled() {
+                        deps.push(format!("/parts/{source_part}"));
+                    }
+                }
+                ModifierDef::ProjectVertices { target_parts, .. } => {
+                    if !target_parts.iter().any(|p| p != id) {
+                        return Err(invalid(
+                            "project_vertices needs a target other than the source",
+                        ));
+                    }
+                    for target in target_parts.iter().filter(|p| *p != id) {
+                        self.part(target)?;
+                        if m.enabled() {
+                            deps.push(format!("/parts/{target}"));
+                        }
+                    }
+                }
+                ModifierDef::BridgeLoops { material, .. }
+                | ModifierDef::Bisect {
+                    cap_material: material,
+                    ..
+                } => self.material(material.as_ref(), &[])?,
                 ModifierDef::FieldBlend { field, .. } => self.input(field, Output::Field, deps)?,
                 ModifierDef::ProjectionCage { region_offsets, .. } => {
                     for r in region_offsets.iter().flatten() {
@@ -763,7 +861,19 @@ impl SceneDocument {
                 self.part(floor)?;
                 parts
             }
-            LodDeviation { part, cameras, .. } => {
+            LodDeviation {
+                part,
+                cameras,
+                max_silhouette_delta,
+                ..
+            } => {
+                if max_silhouette_delta.is_some() != cameras.is_some()
+                    || cameras.as_ref().is_some_and(|v| v.is_empty())
+                {
+                    return Err(invalid(
+                        "lod_deviation needs max_silhouette_delta and nonempty cameras together",
+                    ));
+                }
                 self.part(part)?;
                 for id in cameras.iter().flatten() {
                     lookup(&self.cameras, id, "camera")?;
@@ -816,9 +926,12 @@ impl MeshEdit {
     pub fn target(&self) -> Option<&EditTarget> {
         use MeshEdit::*;
         match self {
-            AddVertex { .. } | ConnectEdge { .. } | CreateFace { .. } => None,
+            AddVertex { .. } | AddEdge { .. } | ConnectEdge { .. } | CreateFace { .. } => None,
             MoveVertex { target, .. }
             | DeleteVertex { target, .. }
+            | DeleteEdge { target, .. }
+            | SubdivideSelected { target, .. }
+            | HeightStamp { target, .. }
             | SplitEdge { target, .. }
             | DissolveEdge { target, .. }
             | DeleteFace { target, .. }
@@ -834,12 +947,135 @@ impl ModifierDef {
     pub(crate) fn validate_syntax(&self) -> Result {
         use ModifierDef::*;
         match self {
+            TransferSurface { .. }
+            | Cleanup { .. }
+            | LoopCut { .. }
+            | Bend { .. }
+            | Taper { .. }
+            | Twist { .. }
+            | CurveDeform { .. }
+            | ProjectVertices { .. }
+            | BridgeLoops { .. }
+            | Bisect { .. } => {
+                if self.has_modulation() {
+                    return Err(invalid("unsupported mask, binding, preserve or strength"));
+                }
+                if matches!(self, ProjectVertices { .. }) {
+                    if self
+                        .selector()
+                        .is_none_or(|s| s.domain != SelectorDomain::Vertex)
+                    {
+                        return Err(invalid("project_vertices requires a vertex selector"));
+                    }
+                } else if self.selector().is_some() {
+                    return Err(invalid("this modifier takes no selector"));
+                }
+            }
+            _ => {}
+        }
+        match self {
+            TransferSurface {
+                normals: Some(false),
+                materials,
+                uv_channels,
+                ..
+            } if !materials.unwrap_or(false) && uv_channels.is_empty() => {
+                return Err(invalid(
+                    "transfer_surface requires normals, UV channels or materials",
+                ));
+            }
+            Cleanup {
+                repair: Some(false),
+                weld: Some(false),
+                dissolve: Some(false),
+                ..
+            } => return Err(invalid("enable at least one cleanup step")),
+            LoopCut { edge: [a, b], .. } if a == b => {
+                return Err(invalid("loop_cut requires distinct vertex indices"));
+            }
+            Bend {
+                interval: [a, b], ..
+            }
+            | Taper {
+                interval: [a, b], ..
+            }
+            | Twist {
+                interval: [a, b], ..
+            } if !(b - a).is_finite() || b <= a => {
+                return Err(invalid("expected an increasing deformation interval"));
+            }
+            CurveDeform {
+                source: [a, b],
+                path,
+                ..
+            } => {
+                if !(b - a).is_finite() || b <= a {
+                    return Err(invalid("curve_deform needs an increasing source interval"));
+                }
+                if matches!(
+                    path,
+                    CurvePath::CatmullRom {
+                        closed: Some(true),
+                        ..
+                    }
+                ) {
+                    return Err(invalid("curve_deform requires an open path"));
+                }
+            }
+            BridgeLoops {
+                first,
+                second,
+                offset,
+                ..
+            } => {
+                if first.len() != second.len()
+                    || *offset as usize >= second.len()
+                    || first.iter().chain(second).collect::<BTreeSet<_>>().len() != 2 * first.len()
+                {
+                    return Err(invalid(
+                        "bridge_loops requires disjoint equal rings and an in-range offset",
+                    ));
+                }
+            }
+            Bisect {
+                cap: false,
+                cap_material,
+                tag,
+                ..
+            } if cap_material.is_some() || tag.is_some() => {
+                return Err(invalid("cap_material and tag require cap"));
+            }
+            UvProject {
+                check_instance_phase: Some(true),
+                method,
+                space,
+                output,
+                ..
+            } if *output != UvOutput::Authored
+                || !matches!(
+                    (method, space),
+                    (UvMethod::WorldTiled, _)
+                        | (UvMethod::Box | UvMethod::Planar, Some(Space::World))
+                ) =>
+            {
+                return Err(invalid(
+                    "check_instance_phase requires authored world box or planar UVs",
+                ));
+            }
             Fair { strength: None, .. } => return Err(invalid("fair requires strength")),
             EdgeFinish {
                 width: 0.0,
                 weighted_normals: false,
                 ..
             } => return Err(invalid("zero width requires weighted normals")),
+            SoftMove { mask: Some(_), .. }
+            | SoftMove {
+                binding: Some(_), ..
+            } => {
+                return Err(invalid(
+                    "soft_move uses target and falloff. Separate mask and binding are unsupported",
+                ));
+            }
             SoftMove {
                 translation: None,
                 rotation_xyzw: None,
@@ -857,6 +1093,35 @@ impl ModifierDef {
             MeshEdit { edits, .. } => {
                 for edit in edits {
                     match edit {
+                        crate::MeshEdit::HeightStamp {
+                            direction,
+                            up,
+                            size,
+                            height,
+                            png_hex,
+                            ..
+                        } if !size.is_finite()
+                            || size.min_element() <= 0.
+                            || *height == 0.
+                            || !height.is_finite()
+                            || direction
+                                .try_normalize()
+                                .and_then(|d| up.cross(d).try_normalize())
+                                .is_none()
+                            || png_hex.is_empty()
+                            || png_hex.len() > 16 * 1024 * 1024
+                            || !png_hex.len().is_multiple_of(2)
+                            || !png_hex.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                        {
+                            return Err(invalid(
+                                "height_stamp needs a PNG (up to 8 MiB), independent direction/up, positive size and nonzero height",
+                            ));
+                        }
+                        crate::MeshEdit::SubdivideSelected { levels, .. }
+                            if !(1..=10).contains(levels) =>
+                        {
+                            return Err(invalid("local subdivision levels must be in 1..=10"));
+                        }
                         crate::MeshEdit::MoveVertex {
                             position,
                             translation,
@@ -870,7 +1135,8 @@ impl ModifierDef {
                             scale: None,
                             ..
                         } => return Err(invalid("missing mesh transform")),
-                        crate::MeshEdit::ConnectEdge { vertices, .. }
+                        crate::MeshEdit::AddEdge { vertices, .. }
+                        | crate::MeshEdit::ConnectEdge { vertices, .. }
                             if vertices[0] == vertices[1] =>
                         {
                             return Err(invalid("identical edge endpoints"));

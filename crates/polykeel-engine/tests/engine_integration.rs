@@ -489,26 +489,19 @@ fn compact_selectors_and_failed_patch_are_atomic() {
     assert_eq!(s.revision(), Revision(2));
 }
 #[test]
-fn uv_and_texture_changes_do_not_regenerate_geometry() {
+fn texture_display_does_not_regenerate_geometry_or_add_uvs() {
     let mut s = load("windowed-wall");
     s.build().unwrap();
     let old = s.world().unwrap().part("post").unwrap().geometry_hash;
     let r = patch(
         &mut s,
-        "uv",
-        json!([{"op":"uv_project","part":"post","channel":"uv0","method":"box","output":"authored"},{"op":"uv_transform","part":"post","channel":"uv0","offset":[0.25,0.5]},{"op":"set_texture","material":"iron","slot":"albedo","texture":{"uri":"texture.png"}}]),
+        "view",
+        json!([{"op":"set_texture","material":"iron","slot":"albedo","texture":{"uri":"texture.png"}}]),
     );
     assert_eq!(r.recomputed_geometry, 0);
     let p = s.world().unwrap().part("post").unwrap();
     assert_eq!(p.geometry_hash, old);
-    let before = p.mesh.corner_uvs["uv0"][0];
-    patch(
-        &mut s,
-        "reset",
-        json!([{"op":"reset_uv_transform","part":"post","channel":"uv0"}]),
-    );
-    let after = s.world().unwrap().part("post").unwrap().mesh.corner_uvs["uv0"][0];
-    assert!((before - after - polykeel_core::DVec2::new(0.25, 0.5)).length() < 1e-9);
+    assert!(p.mesh.corner_uvs.is_empty());
 }
 #[test]
 fn uv_attachment_handoff_and_manual_bake_pairs() {
@@ -550,15 +543,11 @@ fn uv_attachment_handoff_and_manual_bake_pairs() {
     });
     fs::write(&path, manifest.to_string()).unwrap();
     let attach = json!({"op":"attach_uv","resource":"uv_file","part":"item","channel":"uv0"});
-    let result = patch(
-        &mut s,
-        "external",
-        json!([attach,{"op":"uv_transform","part":"item","channel":"uv0","offset":[0.5,0]}]),
-    );
+    let result = patch(&mut s, "external", json!([attach]));
     assert_eq!(result.recomputed_geometry, 0);
     let part = s.world().unwrap().part("item").unwrap();
     assert_eq!(part.mesh.corner_uvs["uv0"][0].x, 0.25);
-    assert_eq!(part.mesh.corner_uvs["uv0.transformed"][0].x, 0.75);
+    assert_eq!(part.mesh.corner_uvs.len(), 1);
     manifest["data"] = json!([[0, 0]]);
     fs::write(path, manifest.to_string()).unwrap();
     assert!(s.build().is_err());
@@ -569,7 +558,7 @@ fn uv_attachment_handoff_and_manual_bake_pairs() {
     patch(
         &mut s,
         "detach",
-        json!([{"op":"reset_uv_transform","part":"item","channel":"uv0"},{"op":"detach_uv","part":"item","channel":"uv0"}]),
+        json!([{"op":"detach_uv","part":"item","channel":"uv0"}]),
     );
     assert!(
         s.world()
@@ -672,27 +661,14 @@ fn capture_modes_styles_and_reference_layer() {
         fs::read(&plain.paths[0]).unwrap(),
         fs::read(&textured.paths[0]).unwrap()
     );
-    let projected = patch(
-        &mut s,
-        "project",
-        json!([{
-            "op":"uv_project","part":"wall","method":"box","channel":"uv0","output":"authored"
-        }]),
-    );
-    assert_eq!(projected.recomputed_geometry, 0);
-    let before = capture(&mut s, req.clone());
-    let shifted = patch(
-        &mut s,
-        "transform",
-        json!([{
-            "op":"uv_transform","part":"wall","channel":"uv0","offset":[0.3,0.4],"flip_u":true
-        }]),
-    );
-    assert_eq!(shifted.recomputed_geometry, 0);
-    let after = capture(&mut s, req);
-    assert_ne!(
-        fs::read(&before.paths[0]).unwrap(),
-        fs::read(&after.paths[0]).unwrap()
+    assert!(
+        s.world()
+            .unwrap()
+            .part("wall")
+            .unwrap()
+            .mesh
+            .corner_uvs
+            .is_empty()
     );
     assert_eq!(s.world().unwrap().part("wall").unwrap().geometry_hash, h);
 }
@@ -779,7 +755,6 @@ fn remaining_modifiers_toggle_back_to_control() {
     let inputs = [
         json!({"kind":"displace","amount":0.01,"frequency":2,"seed":1}),
         json!({"kind":"hard_edge"}),
-        json!({"kind":"uv_seam"}),
         json!({"kind":"qem_decimate","target_ratio":0.8}),
         json!({"kind":"projection_cage","offset":0.01}),
         json!({"kind":"mesh_edit","edits":[{"op":"tag","target":"piece/f:0","tag":"detail"}]}),
@@ -1407,4 +1382,109 @@ fn oblique_bore_shares_wall_trims_across_coplanar_triangles() {
         assert!(p.mesh.check_manifold_stats().unwrap().is_closed_manifold());
         assert!(p.mesh.signed_volume().unwrap() < p.control_surface.signed_volume().unwrap());
     }
+}
+
+#[test]
+fn world_tile_phase_and_glb_audit_distinguish_placements_from_bytes() {
+    let scene = json!({
+        "nodes":{"post":{"op":"box","min":[0,0,0],"size":[1,1,1]}},
+        "parts":{"post":{"geometry":"post","modifiers":[{
+            "kind":"uv_project","id":"tile","enabled":true,"method":"box","space":"world",
+            "output":"authored","channel":"uv0","tile_size":1,"check_instance_phase":true
+        }]}},
+        "instances":{
+            "second":{"part":"post","transform":{"translation":[2,0,0]}},
+            "third":{"part":"post","transform":{"translation":[4,0,0]}},
+            "last":{"part":"post","transform":{"translation":[6,0,0]}}
+        }
+    });
+    let directory = Temp::new("stored");
+    let path = directory.0.join("legacy.json");
+    let mut scene = scene;
+    scene["schema_version"] = json!(1);
+    scene["scene_id"] = json!("archive");
+    fs::write(&path, scene.to_string()).unwrap();
+    let mut s = Session::new();
+    assert!(s.load_path(&path, false, None).is_err());
+    s.load_legacy_path(&path, false, None).unwrap();
+    let path = s
+        .compile(CompileRequest {
+            output_dir: directory.0.clone(),
+            ..Default::default()
+        })
+        .unwrap()
+        .geometry_path;
+    let original = fs::read(&path).unwrap();
+    let options =
+        serde_json::from_value(json!({"require_uv":["uv0"],"budgets":{"placed_triangles":47}}))
+            .unwrap();
+    let audit = audit::check_glb(&path, &options, Some(s.world().unwrap())).unwrap();
+    let c = audit.cost;
+    assert_eq!((c.placements, c.unique_meshes, c.stored_meshes), (4, 1, 1));
+    assert_eq!(
+        (c.unique_triangles, c.placed_triangles, c.stored_triangles),
+        (12, 48, 12)
+    );
+    assert_eq!(
+        (
+            c.scene_vertices,
+            c.stored_vertices,
+            c.placed_vertices,
+            c.geometry_bytes
+        ),
+        (Some(32), 24, 96, 912)
+    );
+    assert_eq!(audit.findings.len(), 1);
+    assert_eq!(audit.findings[0].code, "BUDGET_EXCEEDED");
+    assert_eq!(audit.findings[0].parts.len(), 4);
+    assert!(
+        audit::check_glb(&path, &Default::default(), None)
+            .unwrap()
+            .findings
+            .is_empty()
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let mut doc = s.document().unwrap().clone();
+    doc.instances
+        .get_mut(&"last".parse().unwrap())
+        .unwrap()
+        .transform
+        .translation
+        .x += 0.25;
+    let mut invalid = Session::new();
+    let bad = directory.0.join("bad.json");
+    fs::write(&bad, serde_json::to_vec(&doc).unwrap()).unwrap();
+    invalid.load_legacy_path(&bad, false, None).unwrap();
+    let problem = invalid.build().unwrap_err().to_string();
+    assert!(
+        problem.contains("last") && problem.contains("uv0"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn scatter_handles_antiparallel_normals_and_reports_a_finite_shortfall() {
+    use polykeel_core::DVec3;
+    let mut scene = model(json!({
+        "nodes":{"ceiling":{"op":"poly_build","vertices":[[0,0,0],[1,0,0],[1,0,1],[0,0,1]],"faces":[[0,1,2,3]]}},
+        "parts":{"ceiling":{"geometry":"ceiling","transform":{"scale":[2,1,3]}}}
+    }));
+    let request = || {
+        serde_json::from_value(json!({"part":"ceiling","density":2,
+        "min_distance":10,"max_attempts":27,"seed":8675,"rotation_deg":[10,45]}))
+        .unwrap()
+    };
+    let rev = scene.revision();
+    let a = scene.scatter_surface(request()).unwrap();
+    assert_eq!(a, scene.scatter_surface(request()).unwrap());
+    assert_eq!(
+        (a.area_m2, a.requested, a.attempts, a.shortfall),
+        (6., 12, 27, 11)
+    );
+    assert_eq!(a.placements.len(), 1);
+    let p = &a.placements[0];
+    assert!(p.rotation_xyzw.is_normalized());
+    assert!((p.rotation_xyzw * DVec3::Y).abs_diff_eq(-DVec3::Y, 1e-9));
+    assert_eq!(rev, scene.revision());
 }

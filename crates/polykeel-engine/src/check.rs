@@ -1,5 +1,6 @@
 use super::*;
 use polykeel_lint as lint;
+mod geometry;
 
 /// Validation-only edges and former neighbours matter even when a part was
 /// deleted or moved completely outside its old support's bounds.
@@ -217,10 +218,26 @@ pub fn run(
             } => {
                 for h in lint::check_penetration(scene, &[]) {
                     if h.parts.iter().all(|k| parts.contains(&k.part_id)) {
+                        let limit = tolerance.unwrap_or_default();
+                        let depth = if limit > 0. {
+                            let [first, second] = &h.parts;
+                            let d =
+                                geometry::convex_depth(&scene.parts[first], &scene.parts[second])?;
+                            if d <= limit + 1e-12 {
+                                continue;
+                            }
+                            Some(d)
+                        } else {
+                            None
+                        };
+                        let mut measurement = json!({"containment":h.containment});
+                        if let Some(d) = depth {
+                            measurement["depth_m"] = json!(d);
+                        }
                         let mut d = diag(
                             h.code,
                             h.parts.map(|k| k.part_id).to_vec(),
-                            json!({"containment":h.containment}),
+                            measurement,
                             json!({"tolerance":tolerance.unwrap_or_default()}),
                         );
                         d.bounds = Aabb3::from_points(&[h.witness]);
@@ -355,18 +372,34 @@ pub fn run(
                 reference,
                 variant: v,
                 max_distance,
+                max_silhouette_delta,
+                cameras,
                 ..
             } => {
                 let high = variant(doc, inputs, cache, part, *reference)?;
                 let low = variant(doc, inputs, cache, part, *v)?;
                 let h = lint::check_lod_deviation(&high.mesh, &low.mesh, *max_distance)?;
-                if let Some(code) = h.code {
+                let mut measurement = json!({"distance":h.max_distance,"samples":h.samples});
+                let mut threshold = json!({"max_distance":max_distance});
+                let mut failed = h.code.is_some();
+                if let (Some(limit), Some(names)) = (max_silhouette_delta, cameras) {
+                    let mut views = BTreeMap::new();
+                    for camera in names {
+                        let delta =
+                            geometry::silhouette(&high.placed, &low.placed, &doc.cameras[camera])?;
+                        failed |= delta > *limit;
+                        views.insert(camera, delta);
+                    }
+                    measurement["silhouette_delta"] = json!(views);
+                    threshold["max_silhouette_delta"] = json!(limit);
+                }
+                if failed {
                     out.diagnostics.push(diag(
-                        code,
+                        DiagnosticCode::LodDeviation,
                         vec![part.clone()],
-                        json!({"distance":h.max_distance,"samples":h.samples}),
-                        json!({"max_distance":max_distance}),
-                    ))
+                        measurement,
+                        threshold,
+                    ));
                 }
             }
         }

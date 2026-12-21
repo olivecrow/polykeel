@@ -14,9 +14,9 @@ use polykeel_core::{DMat4, DVec3};
 use std::path::Path;
 use wgpu::*;
 
-#[derive(Debug)]
-pub struct CaptureResult {
-    pub png: Vec<u8>,
+#[derive(Clone, Debug)]
+pub struct CaptureResult<P = Vec<u8>> {
+    pub png: P,
     pub width: u32,
     pub height: u32,
     pub samples: u32,
@@ -26,12 +26,49 @@ pub struct CaptureResult {
     pub warnings: Vec<String>,
 }
 
+/// A completed GPU readback. No device handle or mapped buffer is retained.
+pub struct FramePixels {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+impl FramePixels {
+    pub fn encode(self) -> Result<Vec<u8>> {
+        encode_png(self.width, self.height, &self.rgba)
+    }
+}
+
+impl<P> CaptureResult<P> {
+    pub fn split_png(self) -> (CaptureResult<()>, P) {
+        self.map_parts(|png| ((), png))
+    }
+    pub fn map_png<T>(self, f: impl FnOnce(P) -> T) -> CaptureResult<T> {
+        self.map_parts(|png| (f(png), ())).0
+    }
+    fn map_parts<T, U>(self, f: impl FnOnce(P) -> (T, U)) -> (CaptureResult<T>, U) {
+        let (png, rest) = f(self.png);
+        (
+            CaptureResult {
+                png,
+                width: self.width,
+                height: self.height,
+                samples: self.samples,
+                camera: self.camera,
+                backend: self.backend,
+                drawn_instances: self.drawn_instances,
+                warnings: self.warnings,
+            },
+            rest,
+        )
+    }
+}
+
 pub struct HeadlessRenderer {
     info: AdapterInfo,
     fallback: Option<String>,
     msaa: bool,
-    device: Device,
-    queue: Queue,
+    pub(crate) device: Device,
+    pub(crate) queue: Queue,
     shader: ShaderModule,
     layout: BindGroupLayout,
     pipelines: [Option<Pipelines>; 3],
@@ -44,7 +81,14 @@ pub struct HeadlessRenderer {
 
 impl HeadlessRenderer {
     pub fn new() -> Result<Self> {
-        Self::try_backends(&[Backends::VULKAN, Backends::DX12])
+        Self::try_backends(&[
+            #[cfg(target_os = "macos")]
+            Backends::METAL,
+            #[cfg(not(target_os = "macos"))]
+            Backends::VULKAN,
+            #[cfg(windows)]
+            Backends::DX12,
+        ])
     }
 
     fn try_backends(backends: &[Backends]) -> Result<Self> {
@@ -135,6 +179,16 @@ impl HeadlessRenderer {
     }
 
     pub fn capture(&mut self, scene: &RenderScene, cfg: &RenderConfig) -> Result<CaptureResult> {
+        self.capture_with(scene, cfg, FramePixels::encode)
+    }
+
+    /// Schedule PNG compression separately from GPU submission for view lists.
+    pub fn capture_with<P>(
+        &mut self,
+        scene: &RenderScene,
+        cfg: &RenderConfig,
+        encode: impl FnOnce(FramePixels) -> Result<P>,
+    ) -> Result<CaptureResult<P>> {
         let (width, height) = cfg.preset.dimensions();
         let limits = self.device.limits();
         if width == 0
@@ -152,6 +206,9 @@ impl HeadlessRenderer {
             || !cfg.wire.color.iter().all(|v| (0.0..=1.0).contains(v))
         {
             return Err(failed("invalid wire settings"));
+        }
+        if !cfg.light().is_finite() {
+            return Err(failed("key light must be a finite nonzero vector"));
         }
         let (mut list, bounds) = camera::draw_list(scene, cfg)?;
         let camera = camera::snapshot(cfg, bounds)?;
@@ -266,7 +323,11 @@ impl HeadlessRenderer {
             self.font.as_ref(),
             &mut warnings,
         )?;
-        let png = encode_png(width, height, &pixels)?;
+        let png = encode(FramePixels {
+            width,
+            height,
+            rgba: pixels,
+        })?;
         Ok(CaptureResult {
             png,
             width,
@@ -289,7 +350,9 @@ impl HeadlessRenderer {
         if cfg.studio_shadows() {
             let origin = DMat4::from_translation(view.target);
             u.model_view = (view.vp() * origin).inverse().as_mat4().to_cols_array_2d();
-            u.light_clip = (view.light_matrix() * origin).as_mat4().to_cols_array_2d();
+            u.light_clip = (view.light_matrix(cfg.light()) * origin)
+                .as_mat4()
+                .to_cols_array_2d();
             u.base[0] = (bounds.min.y - view.target.y) as f32;
             u.flags[3] = 8;
         }
@@ -316,7 +379,7 @@ impl HeadlessRenderer {
             &self.layout,
             &u,
             &self.textures.clamp,
-            [&self.textures.white; 4],
+            [&self.textures.white; 6],
         );
         Draw {
             viewport: view.viewport,
@@ -355,8 +418,17 @@ impl HeadlessRenderer {
         let matrix = instance.transform.matrix()?;
         let mut u = Uniforms::new(view, matrix, mode as u32);
         if cfg.studio_shadows() {
-            u.light_clip = (view.light_matrix() * matrix).as_mat4().to_cols_array_2d();
+            u.light_clip = (view.light_matrix(cfg.light()) * matrix)
+                .as_mat4()
+                .to_cols_array_2d();
             u.flags[3] |= 8;
+        }
+        u.key_direction = cfg.light().as_vec3().extend(0.).to_array();
+        if cfg.corner_normals {
+            u.flags[3] |= 128;
+        }
+        if cfg.monochrome {
+            u.flags[3] |= 256;
         }
         u.wire = cfg.wire.color;
         u.params[0] = cfg.wire.width_px;
@@ -373,7 +445,7 @@ impl HeadlessRenderer {
             u32::from(cfg.wire.scope == WireScope::Triangle && mode != RenderMode::HardEdge);
         u.surface[1] = visible.ghost.unwrap_or(1.);
         u.surface[3] = f32::from(visible.ghost.is_some());
-        let mut maps = std::array::from_fn::<_, 3, _>(|_| self.textures.white.clone());
+        let mut maps = std::array::from_fn::<_, 5, _>(|_| self.textures.white.clone());
         if mode == RenderMode::MaterialPreview {
             let m = &instance.material;
             if !m.preview_tile_size.iter().all(|v| v.is_finite() && *v > 0.)
@@ -410,12 +482,31 @@ impl HeadlessRenderer {
                 m.uv_offset[1],
             ];
             u.tile_rotate = [m.preview_tile_size[0], m.preview_tile_size[1], sin, cos];
-            for (i, path) in [&m.albedo_texture, &m.normal_texture, &m.roughness_texture]
-                .into_iter()
-                .enumerate()
+            for (i, &c) in m.scalar_channels.iter().enumerate() {
+                if c > 3 {
+                    return Err(failed("invalid material map channel"));
+                }
+                u.flags[3] |= u32::from(c) << (10 + 2 * i);
+            }
+            if m.smoothness_map {
+                u.flags[3] |= 64;
+            }
+            if m.invert_normal_y {
+                u.flags[3] |= 512;
+            }
+            for (i, path) in [
+                &m.albedo_texture,
+                &m.normal_texture,
+                &m.roughness_texture,
+                &m.metallic_texture,
+                &m.ao_texture,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 if path.is_some() {
-                    u.flags[3] |= 1 << i;
+                    // Bit 3 is reserved for the shadow map.
+                    u.flags[3] |= [1, 2, 4, 16, 32][i];
                     maps[i] = self.textures.get(
                         &self.device,
                         &self.queue,
@@ -427,7 +518,7 @@ impl HeadlessRenderer {
             }
             if mesh.corner_uvs.is_empty() {
                 u.flags[2] = match m.preview_projection {
-                    PreviewProjection::None if u.flags[3] & 7 == 0 => 0,
+                    PreviewProjection::None if u.flags[3] & (1 | 2 | 4 | 16 | 32) == 0 => 0,
                     PreviewProjection::LocalBox | PreviewProjection::None => 1,
                     PreviewProjection::WorldBox => 2,
                 };
@@ -440,7 +531,14 @@ impl HeadlessRenderer {
             &self.layout,
             &u,
             &self.textures.repeat,
-            [&maps[0], &maps[1], &maps[2], &self.textures.white],
+            [
+                &maps[0],
+                &maps[1],
+                &maps[2],
+                &self.textures.white,
+                &maps[3],
+                &maps[4],
+            ],
         );
         let pass = if cage {
             Pass::Overlay
@@ -559,6 +657,8 @@ impl HeadlessRenderer {
                     &self.textures.white,
                     &self.textures.white,
                     &previous,
+                    &self.textures.white,
+                    &self.textures.white,
                 ],
             );
             draws.push(Draw {

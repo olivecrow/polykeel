@@ -12,20 +12,32 @@ use polykeel_mesh::{
 use std::collections::BTreeMap;
 
 mod bevel;
+mod cleanup;
 pub mod curves;
+mod deform;
 mod edit;
+mod local_subdivision;
 pub mod modifiers_hard;
 pub mod primitives;
 pub mod profile_ops;
 mod qem;
 pub mod smooth_edit;
 mod subdivision;
+mod topology;
 pub mod uv_and_lod;
+pub use cleanup::{CleanupOptions, CleanupStats, cleanup, dissolve_edge};
 pub use curves::*;
+pub use deform::{AxisDeform, deform_axis, project_vertices};
+pub use edit::{
+    apply_local_edits, apply_tracked_edits, indexed_faces, indexed_geometry, set_face_tag,
+};
 pub use modifiers_hard::*;
 pub use primitives::*;
 pub use profile_ops::*;
 pub use smooth_edit::*;
+pub use topology::{
+    Bisect, LoopCut, bisect, bisect_compat, bridge_loops, bridge_loops_compat, loop_cut,
+};
 pub use uv_and_lod::*;
 
 pub type Result<T> = std::result::Result<T, PolykeelError>;
@@ -41,6 +53,11 @@ pub struct Generated {
 impl std::ops::Deref for Generated {
     type Target = PolyMesh;
     fn deref(&self) -> &PolyMesh {
+        &self.mesh
+    }
+}
+impl polykeel_mesh::PolygonSource for Generated {
+    fn polygons(&self) -> &PolyMesh {
         &self.mesh
     }
 }
@@ -97,13 +114,7 @@ fn editable(m: &PolyMesh) -> Result<()> {
     Ok(())
 }
 fn normal(v: &[DVec3], face: &[u32]) -> Result<DVec3> {
-    let p = v[face[0] as usize];
-    unit(
-        face[1..]
-            .windows(2)
-            .map(|w| (v[w[0] as usize] - p).cross(v[w[1] as usize] - p))
-            .sum(),
-    )
+    unit(polykeel_mesh::area_vector(face, |i| v[i as usize]))
 }
 /// Bake an affine node into a copy. Edge keys and provenance use vertex IDs,
 /// which stay fixed even when a reflection reverses each polygon loop.
@@ -223,7 +234,9 @@ fn subset(f: &PolyFace, order: &[usize]) -> PolyFace {
             .iter()
             .filter_map(|&i| f.corners.get(i).cloned())
             .collect(),
-        ..f.clone()
+        material_slot: f.material_slot.clone(),
+        face_group: f.face_group.clone(),
+        provenance: f.provenance,
     }
 }
 
@@ -262,7 +275,17 @@ fn derive_corners(m: &mut PolyMesh) -> Result<()> {
 fn warped(points: &[DVec3], face: &PolyFace) -> bool {
     if let [a, b, c, d] = face.vertices[..] {
         let [p, q, r, s] = [a, b, c, d].map(|i| points[i as usize]);
-        return (q - p).cross(r - p).normalize_or_zero().dot(s - p).abs() > 1e-8;
+        // A split edge may put the first three corners on the same line.
+        // Normalizing their roundoff would classify a planar transition as
+        // warped and force a zero-area triangle. Use the larger base instead.
+        let first = (q - p).cross(r - p);
+        let second = (r - p).cross(s - p);
+        let (base, opposite) = if first.length_squared() >= second.length_squared() {
+            (first, s - p)
+        } else {
+            (second, q - p)
+        };
+        return base.dot(opposite).abs() > 1e-8 * base.length();
     }
     false
 }
@@ -270,7 +293,10 @@ fn warped(points: &[DVec3], face: &PolyFace) -> bool {
 /// Tessellate warped subdivision/loft quads without modifying the control net.
 /// The mesh crate deliberately rejects non-planar control polygons.
 pub fn surface_trimesh(mesh: &PolyMesh) -> Result<TriMesh> {
-    mesh.adjacency()?;
+    mesh.check_indices()?;
+    if !mesh.faces.iter().any(|f| warped(&mesh.vertices, f)) {
+        return mesh.to_trimesh();
+    }
     let mut derived;
     let mesh = if mesh.external_uvs.is_empty() {
         mesh

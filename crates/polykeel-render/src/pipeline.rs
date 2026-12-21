@@ -45,6 +45,7 @@ pub struct Uniforms {
     pub wire: [f32; 4],
     pub params: [f32; 4], // line width, opacity, near, far
     pub ground: [f32; 4],
+    pub key_direction: [f32; 4],
     pub flags: [u32; 4], // mode, triangle scope, projection, texture bits
 }
 
@@ -122,6 +123,8 @@ pub fn layout(device: &Device) -> BindGroupLayout {
             entry(3, tex),
             entry(4, tex),
             entry(5, tex),
+            entry(6, tex),
+            entry(7, tex),
         ],
     })
 }
@@ -131,7 +134,7 @@ pub fn bind(
     layout: &BindGroupLayout,
     uniform: &Uniforms,
     sampler: &Sampler,
-    textures: [&TextureView; 4],
+    textures: [&TextureView; 6],
 ) -> BindGroup {
     let buffer = device.create_buffer_init(&BufferInitDescriptor {
         label: Some("capture uniforms"),
@@ -150,6 +153,8 @@ pub fn bind(
             tex(1),
             tex(2),
             tex(3),
+            tex(4),
+            tex(5),
         ],
     })
 }

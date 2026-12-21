@@ -116,3 +116,33 @@ impl TextureTransform {
             + self.offset.unwrap_or_default()
     }
 }
+
+/// A self-contained scalar field. Never apply display gamma to height data.
+pub fn height_image(png_hex: &str) -> Result<(usize, usize, Vec<u16>)> {
+    if !png_hex.is_ascii() || png_hex.len() > 16 * 1024 * 1024 || !png_hex.len().is_multiple_of(2) {
+        return Err(invalid("invalid height_stamp PNG size or encoding"));
+    }
+    let bytes = (0..png_hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&png_hex[i..i + 2], 16).map_err(invalid))
+        .collect::<Result<Vec<_>>>()?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|e| invalid(format!("height_stamp PNG: {e}")))?;
+    if !matches!(image.color(), image::ColorType::L8 | image::ColorType::L16) {
+        return Err(invalid(
+            "height_stamp requires a grayscale PNG (8 or 16 bit, no alpha)",
+        ));
+    }
+    Ok((
+        image.width() as usize,
+        image.height() as usize,
+        image.into_luma16().into_raw(),
+    ))
+}

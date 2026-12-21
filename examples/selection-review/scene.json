@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "scene_id": "Checks",
+  "units": "m",
+  "parameters": {
+    "label": "original"
+  },
+  "nodes": {
+    "tall": {
+      "op": "box",
+      "min": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        1,
+        1,
+        1
+      ]
+    },
+    "half": {
+      "op": "box",
+      "min": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        1,
+        1,
+        0.5
+      ]
+    }
+  },
+  "parts": {
+    "a": {
+      "geometry": "tall",
+      "variants": {
+        "high": {
+          "geometry": "tall"
+        },
+        "low": {
+          "geometry": "half"
+        }
+      }
+    },
+    "b": {
+      "geometry": "tall",
+      "transform": {
+        "translation": [
+          0.95,
+          0,
+          0
+        ]
+      }
+    }
+  },
+  "cameras": {
+    "front": {
+      "position": [
+        0.5,
+        0.5,
+        4
+      ],
+      "target": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "projection": "orthographic",
+      "ortho_height": 2
+    },
+    "right": {
+      "position": [
+        4,
+        0.5,
+        0.5
+      ],
+      "target": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "projection": "orthographic",
+      "ortho_height": 2
+    }
+  },
+  "checks": {
+    "overlap": {
+      "kind": "penetration",
+      "parts": [
+        "a",
+        "b"
+      ],
+      "tolerance": 0.05
+    },
+    "shape": {
+      "kind": "lod_deviation",
+      "part": "a",
+      "reference": "high",
+      "variant": "low",
+      "max_distance": 1,
+      "max_silhouette_delta": 0.5,
+      "cameras": [
+        "front",
+        "right"
+      ]
+    }
+  }
+}

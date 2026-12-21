@@ -1,4 +1,4 @@
-"""Polykeel Fluent SDK v2. Build a local DAG and send Scene v1 JSON over stdio.
+"""PolyKeel Python SDK. Build a local DAG and send Scene v1 JSON over stdio.
 
     scene = Scene("Stand")
     scene.part("base", Geo.box([1, .1, 1])).finish(.01).smooth(45)
@@ -14,10 +14,62 @@ from dataclasses import dataclass, replace
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
+import struct
+import tempfile
 from types import MappingProxyType
 from uuid import uuid4
+
+
+__version__ = "0.1.0"
+SDK_REVISION = 2
+
+
+class CompatibilityError(RuntimeError):
+    """The executable cannot serve this SDK. No extra probe on normal jobs."""
+
+    def __init__(self, exe, detail):
+        super().__init__(
+            f"PolyKeel SDK/CLI mismatch at {exe}: {detail}. "
+            f"Expected PolyKeel {__version__}, sdk_revision {SDK_REVISION}, v1. "
+            "Run polykeel describe --json and refresh the executable and "
+            "sdk/python/polykeel.py from the same build, then restart the session."
+        )
+
+
+def _compatible(exe, response, *, session=False, require=()):
+    if not isinstance(response, dict):
+        raise CompatibilityError(exe, "expected a JSON object")
+    key = "protocol_version" if session else "interface_version"
+    if (response.get("tool") != "polykeel" or response.get(key) != 1
+            or response.get("version") != __version__
+            or response.get("sdk_revision") != SDK_REVISION):
+        raise CompatibilityError(exe, f"got {response.get('tool', '?')} "
+                                 f"{response.get('version', '?')}, "
+                                 f"sdk_revision {response.get('sdk_revision', 'missing')}, "
+                                 f"{key} {response.get(key, 'missing')}")
+    available = response.get("capabilities" if session else "features", [])
+    if not isinstance(available, list) or not all(isinstance(k, str) for k in available):
+        raise CompatibilityError(exe, "invalid feature list")
+    missing = set([require] if isinstance(require, str) else require).difference(available)
+    if missing:
+        raise CompatibilityError(exe, "missing " + ", ".join(sorted(missing)))
+    return response
+
+
+def describe(exe_path=None, *, require=()):
+    """Read actual one-shot capabilities once, without loading a scene or GPU."""
+    exe = exe_path or _executable()
+    call = subprocess.run([exe, "describe", "--json"], capture_output=True, encoding="utf-8")
+    try:
+        info = json.loads(call.stdout)
+    except ValueError as exc:
+        raise CompatibilityError(exe, f"describe --json unavailable (exit {call.returncode})") from exc
+    if call.returncode:
+        raise CompatibilityError(exe, f"describe --json failed (exit {call.returncode})")
+    return _compatible(exe, info, require=require)
 
 
 def _fields(**values):
@@ -25,13 +77,14 @@ def _fields(**values):
 
 
 def _executable():
-    root = Path(__file__).resolve().parents[2] / "target"
+    root = Path(__file__).resolve().parents[2]
     name = "polykeel.exe" if os.name == "nt" else "polykeel"
-    for profile in ("release", "debug"):
-        path = root / profile / name
+    for folder in (root/"target"/"release", root/"target"/"debug", root):
+        path = folder / name
         if path.is_file():
             return path
-    raise FileNotFoundError("Build polykeel-cli or specify exe_path")
+    raise FileNotFoundError(f"No {name} at {root} or in target/release or target/debug. "
+                            "Build polykeel-cli or specify exe_path.")
 
 
 class PolykeelError(RuntimeError):
@@ -39,6 +92,137 @@ class PolykeelError(RuntimeError):
         super().__init__(error["message"])
         self.code = error["code"]
         self.data = error.get("data")
+        self.field = error.get("field")
+        native = self.data.get("code") if isinstance(self.data, dict) else None
+        self.native_code = error.get("native_code", native)
+        self.retryable = error.get("retryable")
+
+
+def check_glb(path, *, require_uv=(), allow_open=(), budgets=None,
+              scene=None, checks=None, output_dir=None, exe_path=None):
+    """Run the read-only Keel check job. Return the envelope even on a failed verdict.
+
+    Paths are relative to the calling process. Pass a scene file for its declared
+    checks and a fresh output_dir to retain all part costs and findings.
+    """
+    def names(value):
+        return [value] if isinstance(value, str) else list(value)
+
+    params = _fields(budgets=budgets, require_uv=names(require_uv), allow_open=names(allow_open),
+                     checks=None if checks is None else names(checks))
+    return _job("check", _fields(glb=path, scene=scene), params, output_dir, exe_path)
+
+
+def check_asset(path, *, output_dir=None, exe_path=None, **review):
+    """Read one OBJ, GLB, indexed JSON path or small dict. output_dir retains review.json."""
+    response = _job("check", {"asset": path}, {"review": review}, output_dir, exe_path)
+    return dict(response["result"], passed=response["passed"], findings=response["diagnostics"])
+
+
+def review_hidden_faces(path, precision="standard", *, exe_path=None):
+    """Find camera positions and review unseen triangles of one OBJ, GLB or indexed asset.
+
+    Choose fast, standard or precise. Read candidate_faces and
+    visibility.sampling.auto_points.points. No changes to the source.
+    """
+    with PolykeelSession(exe_path=exe_path) as session:
+        session.load_asset(path)
+        return session.review_hidden_faces(precision)
+
+
+def inspect_asset(path, output_dir, *, exe_path=None, **preview):
+    """Capture one asset and optional comparison variants. Return paths and camera manifest."""
+    response = _job("inspect", {"asset": path}, {"preview": preview}, output_dir, exe_path)
+    info = response["result"]
+    manifest = Path(output_dir) / info["captures"]
+    captures = json.loads(manifest.read_bytes())["captures"]
+    paths = [str(manifest.parent / c[k]) for c in captures
+             for k in ("path", "diff", "reference") if k in c]
+    return dict(paths=paths, manifest=str(manifest), adapter=info["adapter"],
+                backend=info["backend"], warnings=info["warnings"])
+
+
+def _job(op, inputs, params, output_dir, exe_path):
+    job = _fields(interface_version=1, request_id=uuid4().hex, params=params,
+                  inputs=inputs, output_dir=output_dir)
+    exe = exe_path or _executable()
+    call = subprocess.run([exe, op, "--request", "-", "--json"],
+                          input=json.dumps(job, default=os.fspath, allow_nan=False),
+                          encoding="utf-8", capture_output=True)
+    try:
+        result = json.loads(call.stdout)
+    except ValueError as e:
+        raise CompatibilityError(exe, f"missing {op} response (exit {call.returncode})") from e
+    _compatible(exe, result)
+    if result.get("operation") != op or result.get("request_id") != job["request_id"]:
+        raise RuntimeError(f"Unexpected {op} response")
+    if result.get("ok") is False and call.returncode in (1, 2) and result.get("passed") is None:
+        raise PolykeelError(result["error"])
+    valid = ((call.returncode in (0, 3) and result.get("passed") is (call.returncode == 0))
+             if op == "check" else call.returncode == 0)
+    if result.get("ok") is not True or not valid:
+        raise RuntimeError(f"Unexpected {op} result or exit status")
+    return result
+
+
+def _finite_components(values, size, name):
+    if not isinstance(values, (tuple, list)) or len(values) != size or any(
+            type(v) not in (int, float) or not math.isfinite(v) for v in values):
+        raise ValueError(f"expected {size} finite numbers for {name}")
+    return tuple(values)
+
+
+def _unit_rotation(values):
+    q = _finite_components(values, 4, "rotation_xyzw")
+    if abs(math.hypot(*q) - 1) > 1e-7:
+        raise ValueError("expected a unit quaternion")
+    return q
+
+
+@dataclass(frozen=True)
+class PathPlacement:
+    """World position and distance in metres. None keeps the part's rotation."""
+    distance: float
+    position: tuple[float, float, float]
+    rotation_xyzw: tuple[float, float, float, float] | None = None
+
+    def __post_init__(self):
+        if type(self.distance) not in (float, int) or not math.isfinite(self.distance) or self.distance < 0:
+            raise ValueError("distance must be finite and nonnegative")
+        object.__setattr__(self, "position", _finite_components(self.position, 3, "position"))
+        if self.rotation_xyzw is not None:
+            object.__setattr__(self, "rotation_xyzw", _unit_rotation(self.rotation_xyzw))
+
+
+@dataclass(frozen=True)
+class SurfacePlacement:
+    """World pose, uniform source-scale multiplier and evaluated polygon index."""
+    position: tuple[float, float, float]
+    rotation_xyzw: tuple[float, float, float, float]
+    scale: float
+    face: int
+
+    def __post_init__(self):
+        object.__setattr__(self, "position", _finite_components(self.position, 3, "position"))
+        object.__setattr__(self, "rotation_xyzw", _unit_rotation(self.rotation_xyzw))
+        if _number(self.scale, "scale") <= 0 or type(self.face) is not int or self.face < 0:
+            raise ValueError("expected positive scale and a nonnegative face index")
+
+
+@dataclass(frozen=True)
+class ScatterResult:
+    """Pass this iterable directly to place_instances after checking shortfall."""
+    placements: tuple[SurfacePlacement, ...]
+    area_m2: float
+    requested: int
+    attempts: int
+    shortfall: int
+
+    def __iter__(self):
+        return iter(self.placements)
+
+    def __len__(self):
+        return len(self.placements)
 
 
 class PolykeelSession:
@@ -60,13 +244,22 @@ class PolykeelSession:
                     str(self.idle_timeout_secs)]
             if self.artifact_dir is not None:
                 args.extend(["--artifact-dir", self.artifact_dir])
+            # This client never has concurrent requests. Older v1 executables
+            # ignore the child-only hint and keep their regular supervisor.
+            env = os.environ.copy()
+            env.setdefault("POLYKEEL_STDIO_SEQUENTIAL", "1")
             self._proc = subprocess.Popen(
-                args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                encoding="utf-8", errors="strict", bufsize=1,
+                args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
+                encoding="utf-8", errors="strict",
             )
             try:
-                if self.describe()["protocol_version"] != 1:
-                    raise RuntimeError("Unsupported Polykeel protocol")
+                try:
+                    description = self.describe()
+                except (EOFError, BrokenPipeError, ValueError, PolykeelError) as exc:
+                    raise CompatibilityError(self.exe_path, f"stdio negotiation failed ({exc})") from exc
+                _compatible(self.exe_path, description, session=True,
+                            require=("check_asset", "inspect_asset", "loft_preserve_samples"))
+                self._capabilities = frozenset(description.get("capabilities", ()))
             except BaseException:
                 self._stop()
                 raise
@@ -97,6 +290,45 @@ class PolykeelSession:
     def describe(self):
         return self._rpc("describe", protocol_versions=[1])
 
+    def sample_path(self, path, *, spacing=None, count=None, closed=None,
+                    orientation="keep", forward="+Z", tolerance=.0005):
+        """Read ordered PathPlacement records without loading or modifying a scene.
+
+        Supply spacing in metres or a count. Paths are world XYZ points or a scene
+        path dict. Use keep, upright (+Y up) or tangent and a signed local forward axis.
+        """
+        if self._proc is None:
+            self.__enter__()
+        if "sample_path" not in self._capabilities:
+            raise RuntimeError("This CLI lacks sample_path. Rebuild polykeel-cli or set exe_path.")
+        if isinstance(forward, str):
+            forward = forward.upper()
+            if forward in ("X", "Y", "Z"):
+                forward = "+" + forward
+        records = self._rpc("sample_path", path=_curve(path), orientation=orientation,
+                            forward=forward, tolerance=tolerance,
+                            **_fields(spacing=spacing, count=count, closed=closed))
+        return tuple(PathPlacement(**record) for record in records)
+
+    def scatter_surface(self, part, *, faces=None, count=None, density=None, seed=0,
+                        min_distance=0, align_normal=True, scale=(1, 1),
+                        rotation_deg=(0, 0), max_attempts=None):
+        """Sample one evaluated placement. Density is points/m² and separation is 3D metres.
+
+        Return a ScatterResult with absolute rotations, uniform scale multipliers
+        and a bounded attempt count. No instances are created by this query.
+        """
+        if self._proc is None:
+            self.__enter__()
+        if "scatter_surface" not in self._capabilities:
+            raise RuntimeError("This CLI lacks scatter_surface. Rebuild polykeel-cli or set exe_path.")
+        out = self._rpc("scatter_surface", part=_part_id(part), revision=self.revision,
+                        seed=seed, min_distance=min_distance, align_normal=align_normal,
+                        scale=scale, rotation_deg=rotation_deg,
+                        **_fields(faces=faces, count=count, density=density, max_attempts=max_attempts))
+        out["placements"] = tuple(SurfacePlacement(**p) for p in out["placements"])
+        return ScatterResult(**out)
+
     def _load(self, replace, base_revision, **source):
         if base_revision is None and replace and self.scene_id is not None:
             base_revision = self.revision
@@ -109,10 +341,116 @@ class PolykeelSession:
     def load_path(self, path, replace=True, base_revision=None):
         return self._load(replace, base_revision, path=path)
 
+    def load_legacy_path(self, path, replace=True, base_revision=None):
+        """Open a saved legacy scene for read-only inspection and static export."""
+        return self._load(replace, base_revision, path=path, legacy_snapshot=True)
+
     def load_inline(self, scene_dict, base_dir=None, replace=True, base_revision=None):
         if isinstance(scene_dict, SceneBuilder):
             scene_dict = scene_dict.to_dict()
         return self._load(replace, base_revision, inline=scene_dict, base_dir=base_dir)
+
+    def load_asset(self, source, *, replace=True, base_revision=None):
+        """Keep a read-only file or indexed dict for repeated QA and inspection."""
+        return self._load(replace, base_revision, asset=source)
+
+    def check_asset(self, *, details=False, **review):
+        """Re-evaluate intent against cached measurements of the loaded asset.
+
+        With face_visibility, pass visibility=dict(preset="fast", points=[[x,y,z]]).
+        With visibility_sampling, tiles={} adds local perspective views.
+        Set auto_points={"seeds":[[x,y,z]]} to probe connected empty voxels.
+        Read visibility.sampling for actual positions, group counts and, with
+        details, face_sources. Any observation protects a face.
+        details=True returns candidate_faces and visibility.face_flags in source
+        order. Adding hidden_candidates=True intersects unseen IDs with ray hits.
+        """
+        return self._rpc("check", review=review, details=details, revision=self.revision)
+
+    def review_hidden_faces(self, precision="standard"):
+        """Return the full automatic visibility review of the currently loaded asset."""
+        if precision not in ("fast", "standard", "precise"):
+            raise ValueError("precision must be fast, standard or precise")
+        if self._proc is None:
+            self.__enter__()
+        if "automatic_visibility" not in self._capabilities:
+            raise CompatibilityError(self.exe_path, "missing automatic_visibility")
+        return self.check_asset(details=True, visibility={"precision": precision})
+
+    def inspect_asset(self, out_dir, *, source=None, **preview):
+        """Capture to a fresh directory. With source, load and inspect in one call.
+
+        A successful source capture replaces the subject. Without source, reuse
+        the current subject, GPU buffers and any matching preview images.
+        """
+        if source is not None:
+            if self._proc is None:
+                self.__enter__()
+            if "load_preview" not in self._capabilities:
+                raise CompatibilityError(self.exe_path, "missing load_preview, use load_asset first")
+            result = self._load(True, None, asset=source, preview=preview, out_dir=out_dir)
+            return result["captures"]
+        return self._rpc("inspect", preview=preview, out_dir=out_dir, revision=self.revision)
+
+    def asset_faces(self, *faces):
+        """Return source records for up to 64 zero-based triangle IDs."""
+        return self._rpc("query", kind="asset_faces", faces=faces)["faces"]
+
+    def load_mesh(self, positions, triangles, *, edges=None, part_id="mesh", prepare=True,
+                  replace=True, base_revision=None):
+        """Open a single resident indexed net. Accept triples, contiguous
+        buffers, or paths to little-endian float64 xyz and uint32 triangles.
+        Optional loose edges are pairs of uint32 vertex indices.
+        Files may be released once this returns. No NumPy dependency.
+        """
+        def buffer(data, kind, path, width=3):
+            if isinstance(data, (str, os.PathLike)):
+                return Path(data).resolve(strict=True)
+            try:
+                view = memoryview(data)
+            except TypeError:
+                view = None
+            with path.open("wb") as output:
+                if (view is not None and view.ndim == 2 and view.shape[1] == width
+                        and hasattr(data, "astype") and hasattr(data, "dtype")):
+                    if kind == "I" and (data.dtype.kind not in "ui" or
+                                        data.size and data.dtype.str not in ("<u4", ">u4") and
+                                        (int(data.min()) < 0 or int(data.max()) >= 2**32)):
+                        raise ValueError("indices must be unsigned 32-bit integers")
+                    if kind == "d" and data.dtype.kind not in "iuf":
+                        raise ValueError("positions must contain real numbers")
+                    view = memoryview(data.astype("<" + kind, order="C", copy=False))
+                if (view is not None and view.c_contiguous
+                        and (view.format in (kind, "<" + kind) or view.ndim == 1 and view.format == "B")
+                        and (view.ndim == 1 or view.ndim == 2 and view.shape[1] == width)
+                        and struct.pack("=I", 1) == struct.pack("<I", 1)):
+                    output.write(view)
+                else:
+                    record = struct.Struct(f"<{width}{kind}")
+                    for row in data:
+                        output.write(record.pack(*row))
+            return path
+
+        with tempfile.TemporaryDirectory(prefix="polykeel-mesh-") as folder:
+            root = Path(folder).resolve()
+            mesh = dict(part=part_id, prepare=prepare,
+                        positions=buffer(positions, "d", root / "vertices.f64"),
+                        triangles=buffer(triangles, "I", root / "faces.u32"))
+            if edges is not None:
+                mesh["edges"] = buffer(edges, "I", root / "edges.u32", 2)
+            return self._load(replace, base_revision, mesh=mesh)
+
+    def save_mesh(self, out_dir):
+        """Write geometry buffers for load_mesh. Compacts IDs, triangulates
+        polygons and retains loose edges. Tags and editing history are omitted.
+        """
+        return self._rpc("compile", out_dir=Path(out_dir).resolve(), format="buffers",
+                         revision=self.revision)
+
+    def edit_mesh(self, part_id=None, *, operation_id=None):
+        """Accumulate direct edits and publish them with one commit()."""
+        return self.edit(self.scene_id, self.revision, operation_id or uuid4().hex).part(
+            _part_id(part_id if part_id is not None else self.scene_id))
 
     def build(self, revision=None):
         return self._rpc("build", **_fields(revision=revision))
@@ -142,6 +480,19 @@ class PolykeelSession:
             }
         return result
 
+    def pick(self, part_id, selector):
+        """Freeze a nonempty selection as a revision-checked edit target."""
+        part_id = _part_id(part_id)
+        result = self.select(part_id, selector)
+        rows = result["selections"]
+        if len(rows) != 1 or rows[0]["part"] != part_id:
+            raise ValueError("pick requires one nonempty selection on the owning part")
+        row = rows[0]
+        if row["domain"] not in ("vertex", "edge", "face"):
+            raise ValueError("pick requires a vertex, edge or face selector")
+        return dict(part=part_id, revision=result["revision"], snapshot_hash=row["snapshot_hash"],
+                    kind=row["domain"], indices=row["indices"])
+
     def patch(self, request=None, *, expand=False, dry_run=False, artifact_dir=None, **fields):
         params = dict(request or {}, **fields)
         if expand:
@@ -156,6 +507,55 @@ class PolykeelSession:
             self.revision = max(self.revision, result.get("new_revision", 0))
             self.review_revision = max(self.review_revision, result.get("new_review_revision", 0))
         return result
+
+    def _require_prefabs(self):
+        if self._proc is None:
+            self.__enter__()
+        if "nested_prefabs" not in self._capabilities:
+            raise CompatibilityError(self.exe_path, "missing nested_prefabs")
+
+    def prefab_edit(self, operation_id=None):
+        """Batch placement edits with ordinary part edits in one transaction."""
+        self._require_prefabs()
+        return self.edit(self.scene_id, self.revision, operation_id or uuid4().hex)
+
+    def override(self, target, *, dry_run=False, **changes):
+        """Change fields on one placement. Use node={"size": [...]} for a generator."""
+        return self.prefab_edit().override(target, **changes).commit(dry_run=dry_run)
+
+    def list_overrides(self, target=None, *, offset=0, limit=8):
+        """Read a bounded page of local differences and source conflicts."""
+        self._require_prefabs()
+        return self._rpc("query", **_fields(kind="list_overrides", target=target,
+                                            offset=offset, limit=limit))
+
+    def revert_override(self, target, field=None, *, dry_run=False):
+        return self.prefab_edit().revert_override(target, field).commit(dry_run=dry_run)
+
+    def apply_override(self, target, field=None, *, to, source_hash=None, dry_run=False):
+        """Promote to the source at reference path to. Save the new graph with save_scene."""
+        edit = self.prefab_edit().apply_override(target, field, to=to, source_hash=source_hash)
+        return edit.commit(dry_run=dry_run)
+
+    def unpack(self, target, *, dry_run=False):
+        return self.prefab_edit().unpack(target).commit(dry_run=dry_run)
+
+    def unpack_all(self, target, *, dry_run=False):
+        return self.prefab_edit().unpack_all(target).commit(dry_run=dry_run)
+
+    def make_unique(self, target, name, *, dry_run=False):
+        return self.prefab_edit().make_unique(target, name).commit(dry_run=dry_run)
+
+    def create_variant(self, target, name, *, dry_run=False):
+        return self.prefab_edit().create_variant(target, name).commit(dry_run=dry_run)
+
+    def edit_group(self, target, ops, *, dry_run=False):
+        return self.prefab_edit().edit_group(target, ops).commit(dry_run=dry_run)
+
+    def save_scene(self, out_dir):
+        """Atomically publish an editable scene and changed sources to a fresh directory."""
+        self._require_prefabs()
+        return self._rpc("compile", format="scene", output_dir=out_dir, revision=self.revision)
 
     def patch_compact(self, request=None, **options):
         return self.patch(request, **options)
@@ -278,19 +678,133 @@ def _target(part, target):
     return target
 
 
+def _element(kind, value):
+    """Allow a local ID or an endpoint pair wherever the domain is known."""
+    if type(value) is int:
+        if not 0 <= value < 2**32:
+            raise ValueError("element index must be a nonnegative u32")
+        return f"{kind}:{value}"
+    if kind == "e" and isinstance(value, (tuple, list)):
+        if len(value) != 2:
+            raise ValueError("an edge needs two vertex indices")
+        return Sel.edges.between(*value).expect(1)
+    return value
+
+
+def _identifier(value, name):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", value):
+        raise ValueError(f"expected a valid {name} ID")
+    return value
+
+
+def _number(value, name):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"expected a finite number for {name}")
+    return value
+
+
+def _named_axis(value):
+    name = value.upper() if isinstance(value, str) else ""
+    if name in ("X", "Y", "Z"):
+        name = "+" + name
+    if name not in ("+X", "-X", "+Y", "-Y", "+Z", "-Z"):
+        raise ValueError("expected a named axis")
+    return name
+
+
+def _direction(value):
+    result = _finite_components(_axis(value), 3, "direction")
+    if not any(result):
+        raise ValueError("expected a nonzero direction")
+    return result
+
+
+def _flags(*values):
+    if any(type(v) is not bool for v in values):
+        raise ValueError("expected boolean flags")
+
+
 class _Modifiers:
     """Shared fluent arguments for scene stacks and full-precision patch operations."""
 
     def smooth(self, angle_deg=45, **options):
+        """Smooth shading normals without moving vertices."""
         return self._modifier("smooth_shading", None, options, angle_deg=angle_deg)
 
-    def subdivide(self, levels=1, final_levels=None, **options):
+    smooth_shading = smooth
+
+    def subdivide(self, levels=1, final_levels=None, *, target=None, **options):
+        """Use target= for local cuts. Add smooth=True for interior relaxation on faces. The regular modifier applies
+        Catmull-Clark with a shared topology and optional smoothing weights.
+        """
+        if target is not None:
+            if final_levels not in (None, levels) or any(k in options for k in ("mask", "selector", "strength")):
+                raise ValueError("local cuts use one target and one subdivision level")
+            return self.subdivide_selected(target, levels, **options)
         final = levels if final_levels is None else final_levels
         return self._modifier("subdivide", ["sub", self.id, levels, final], options,
                               preview_levels=levels, final_levels=final,
                               scheme="catmull_clark", boundary="preserve")
 
     sub = subdivide
+
+    def mesh_edit(self, *edits, **options):
+        if not edits:
+            raise ValueError("mesh_edit requires at least one edit")
+        operations = [dict(edit) for edit in edits]
+        for op in operations:
+            if "target" in op:
+                op["target"] = _target(self.id, op["target"])
+        return self._modifier("mesh_edit", None, options, edits=operations)
+
+    def add_vertex(self, position, **options):
+        return self.mesh_edit(dict(op="add_vertex", position=position), **options)
+
+    def move_vertex(self, target, position=None, *, translation=None, **options):
+        return self.mesh_edit(_fields(op="move_vertex", target=_element("v", target), position=position,
+                                      translation=translation), **options)
+
+    def delete_vertex(self, target, *, cascade=False, **options):
+        return self.mesh_edit(dict(op="delete_vertex", target=_element("v", target), cascade=cascade), **options)
+
+    def add_edge(self, a, b, **options):
+        return self.mesh_edit(dict(op="add_edge", vertices=[a, b]), **options)
+
+    def connect_edge(self, a, b, **options):
+        return self.mesh_edit(dict(op="connect_edge", vertices=[a, b]), **options)
+
+    def delete_edge(self, target, *, cascade=False, **options):
+        return self.mesh_edit(dict(op="delete_edge", target=_element("e", target), cascade=cascade), **options)
+
+    def dissolve_edge(self, target, **options):
+        return self.mesh_edit(dict(op="dissolve_edge", target=_element("e", target)), **options)
+
+    def split_edge(self, target, t=.5, **options):
+        return self.mesh_edit(dict(op="split_edge", target=_element("e", target), t=t), **options)
+
+    def add_face(self, vertices, tags=None, **options):
+        return self.mesh_edit(_fields(op="create_face", vertices=vertices, tags=tags), **options)
+
+    create_face = add_face
+
+    def delete_face(self, target, **options):
+        return self.mesh_edit(dict(op="delete_face", target=_element("f", target)), **options)
+
+    def tag_faces(self, target, tag, *, remove=False, **options):
+        """Mark matching faces for subsequent Sel.faces.tag(tag) queries."""
+        return self.mesh_edit(dict(op="tag", target=_element("f", target), tag=tag, remove=remove), **options)
+
+    def subdivide_selected(self, target, levels=1, *, smooth=False, **options):
+        """Split selected edges or faces. Enable smooth for interior face vertices only."""
+        _flags(smooth)
+        return self.mesh_edit(_fields(op="subdivide_selected", target=target, levels=levels,
+                                      smooth=True if smooth else None), **options)
+
+    def subdivide_edge(self, edge, levels=1, **options):
+        return self.subdivide_selected(_element("e", edge), levels, **options)
+
+    def subdivide_face(self, face, levels=1, **options):
+        return self.subdivide_selected(_element("f", face), levels, **options)
 
     def bevel(self, width, segments=1, selector=None, clamp_overlap=None, **options):
         options.update(_fields(selector=selector, clamp_overlap=clamp_overlap))
@@ -303,29 +817,190 @@ class _Modifiers:
                               width=width, segments=segments, profile=1)
 
     def finish(self, width, segments=2, angle_deg=30, selector=None, clamp_overlap=None, **options):
+        """Bevel sharp edges and request weighted normals. Width is in meters."""
         options.update(_fields(selector=selector, clamp_overlap=clamp_overlap))
         if angle_deg != 30:
             options["angle_deg"] = angle_deg
         return self._modifier("edge_finish", ["finish", self.id, width, segments], options,
                               width=width, segments=segments, angle_deg=30, weighted_normals=True)
 
+    edge_finish = finish
+
+    def hard_edges(self, selector=None, **options):
+        """Mark edges before computing normals. Omit the selector for all edges."""
+        return self._modifier("hard_edge", None, options, selector=selector)
+
+    def weighted_normals(self, **options):
+        """Compute weighted corner normals without beveling."""
+        return self.edge_finish(0, **options)
+
     def crease(self, sharpness=1.0, selector=None, strength=1.0, **options):
         options.update(_fields(selector=selector))
         return self._modifier("crease", None, options, sharpness=sharpness, strength=strength)
 
     def inset_face(self, selector, width, tag=None, **options):
-        edit = _fields(op="inset_face", target=_target(self.id, selector), width=width, tag=tag)
-        return self._modifier("mesh_edit", None, options, edits=[edit])
+        edit = _fields(op="inset_face", target=_element("f", selector), width=width, tag=tag)
+        return self.mesh_edit(edit, **options)
 
     def extrude_face(self, selector, distance, tag=None, **options):
-        edit = _fields(op="extrude_face", target=_target(self.id, selector), distance=distance, tag=tag)
-        return self._modifier("mesh_edit", None, options, edits=[edit])
+        edit = _fields(op="extrude_face", target=_element("f", selector), distance=distance, tag=tag)
+        return self.mesh_edit(edit, **options)
+
+    def height_stamp(self, target, image, *, center, direction, up, size, height,
+                     falloff=0.0, midlevel=0.0, **options):
+        """Stamp a grayscale PNG on existing selected vertices in local coordinates."""
+        with open(image, "rb") as stream:
+            data = stream.read(8 * 1024 * 1024 + 1)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 8 * 1024 * 1024:
+            raise ValueError("height_stamp needs a grayscale PNG up to 8 MiB")
+        return self.mesh_edit(dict(op="height_stamp", target=target, png_hex=data.hex(),
+                                   center=center, direction=direction, up=up, size=size,
+                                   height=height, falloff=falloff, midlevel=midlevel), **options)
 
     def soft_move(self, target, delta, radius, **options):
         target = _target(self.id, target)
         return self._modifier("soft_move", ["soft_move", target, delta, radius], options,
                               target=target, translation=delta, radius=radius, falloff=radius,
                               curve="smoothstep", space="local", distance_metric="connected")
+
+    def _stack_edit(self, kind, options, **fields):
+        """Validate metadata before appending an unmodulated stack operation."""
+        _identifier(self.id, "part")
+        if isinstance(self, PartHandle):
+            self._require_inherited("modifiers")
+        unknown = options.keys() - {"id", "enabled", "extensions"}
+        if unknown:
+            raise ValueError(f"unsupported {kind} option {min(unknown)}")
+        if "id" in options:
+            _identifier(options["id"], "modifier")
+        if "enabled" in options:
+            _flags(options["enabled"])
+        if "extensions" in options and not isinstance(options["extensions"], dict):
+            raise ValueError("extensions must be an object")
+        return self._modifier(kind, None, options, **fields)
+
+    def _deform(self, kind, axis, pivot, interval, options, **fields):
+        start, end = _finite_components(interval, 2, "interval")
+        if end <= start or not math.isfinite(end - start):
+            raise ValueError("expected an increasing deformation interval")
+        return self._stack_edit(kind, options, axis=_named_axis(axis),
+                              pivot=_finite_components(pivot, 3, "pivot"),
+                              interval=(start, end), **fields)
+
+    def bend(self, angle_deg, *, axis, toward, interval, pivot=(0, 0, 0), **options):
+        """Bend along a local axis toward a perpendicular axis over a signed metre interval."""
+        toward = _named_axis(toward)
+        if _named_axis(axis)[1] == toward[1]:
+            raise ValueError("bend toward must be perpendicular to axis")
+        return self._deform("bend", axis, pivot, interval, options, toward=toward,
+                            angle_deg=_number(angle_deg, "angle_deg"))
+
+    def taper(self, end_scale, *, axis, interval, pivot=(0, 0, 0), **options):
+        """Scale both transverse dimensions linearly from 1 to end_scale."""
+        if _number(end_scale, "end_scale") <= 0:
+            raise ValueError("taper requires a positive end_scale")
+        return self._deform("taper", axis, pivot, interval, options, end_scale=end_scale)
+
+    def twist(self, angle_deg, *, axis, interval, pivot=(0, 0, 0), **options):
+        """Rotate the section about the signed local axis through pivot, right handed."""
+        return self._deform("twist", axis, pivot, interval, options,
+                            angle_deg=_number(angle_deg, "angle_deg"))
+
+    def curve_deform(self, path, *, axis, source, tolerance=.0005, **options):
+        """Fit a signed local axis interval in metres to an open path, without subdivision."""
+        axis = _named_axis(axis)
+        lo, hi = _finite_components(source, 2, "source")
+        if hi <= lo or _number(tolerance, "tolerance") <= 0:
+            raise ValueError("expected increasing source coordinates and positive tolerance")
+        path = _curve(path)
+        if path.get("closed") or path.get("kind") not in ("polyline", "cubic_bezier", "catmull_rom"):
+            raise ValueError("expected an open polyline, cubic_bezier or catmull_rom")
+        points = [_finite_components(p, 3, "path point") for p in path["points"]]
+        if (len(points) < 2 or path["kind"] == "catmull_rom" and len(points) < 3
+                or path["kind"] == "cubic_bezier" and len(points) != 4
+                or path["kind"] == "polyline" and any(a == b for a, b in zip(points, points[1:]))):
+            raise ValueError("invalid curve points or zero-length segment")
+        return self._stack_edit("curve_deform", options, path=dict(path, points=points),
+                              axis=axis, source=[lo, hi], tolerance=tolerance)
+
+    def project_vertices(self, selector, targets, *, direction, max_distance,
+                         normal_offset=0, keep_on_miss=False, **options):
+        """Raycast selected vertices in world metres. Targets are part IDs or handles.
+
+        Sel.vertices.world_bounds(lo, hi) takes world XYZ corners, even with
+        .space("local"). An empty selection can succeed without casting a ray.
+        Use selector.expect(n) for a known selection count, including misses.
+        Check pk.build()["projection"]["projected"] for the actual hit count.
+        """
+        if not isinstance(selector, dict) or selector.get("domain") != "vertex":
+            raise ValueError("expected a vertex selector")
+        if isinstance(targets, (str, PartHandle)):
+            targets = [targets]
+        ids = [_identifier(_part_id(p), "target part") for p in targets]
+        if len(set(ids)) != len(ids) or not any(p != self.id for p in ids):
+            raise ValueError("expected distinct target parts other than the source")
+        if _number(max_distance, "max_distance") <= 0:
+            raise ValueError("expected positive max_distance")
+        _flags(keep_on_miss)
+        return self._stack_edit("project_vertices", options, selector=selector, target_parts=ids,
+                              direction=_direction(direction), max_distance=max_distance,
+                              normal_offset=_number(normal_offset, "normal_offset"),
+                              keep_on_miss=keep_on_miss)
+
+    def transfer_surface(self, source, *, max_distance, normals=True, materials=False, **options):
+        """Transfer normals or slot assignments within max_distance in world metres."""
+        source = _identifier(_part_id(source), "source part")
+        if source == self.id or _number(max_distance, "max_distance") <= 0:
+            raise ValueError("use a different source part and positive max_distance")
+        _flags(normals, materials)
+        if not (normals or materials):
+            raise ValueError("select normals or material slots")
+        return self._stack_edit("transfer_surface", options, source_part=source,
+                                max_distance=max_distance, normals=normals, materials=materials)
+
+    def cleanup(self, *, repair=True, weld=True, dissolve=True, **options):
+        """Opt in to conservative repair, exact boundary welding and flat triangle pairing.
+
+        Preview with Edit.commit(dry_run=True). Inspect extensions.edits by modifier ID.
+        """
+        _flags(repair, weld, dissolve)
+        if not (repair or weld or dissolve):
+            raise ValueError("enable at least one cleanup step")
+        return self._stack_edit("cleanup", options, repair=repair, weld=weld, dissolve=dissolve)
+
+    def loop_cut(self, edge, t=.5, *, allow_boundary=False, **options):
+        """Trace opposite quad edges from a directed vertex pair. Split once at fraction t."""
+        if (not isinstance(edge, (list, tuple)) or len(edge) != 2
+                or any(type(v) is not int or not 0 <= v < 2**32 for v in edge)
+                or edge[0] == edge[1] or not 0 < _number(t, "t") < 1):
+            raise ValueError("expected a directed vertex pair and 0 < t < 1")
+        _flags(allow_boundary)
+        return self._stack_edit("loop_cut", options, edge=tuple(edge), t=t,
+                              allow_boundary=allow_boundary)
+
+    def bridge_loops(self, first, second, *, offset=0, reverse=False, material=None, tag=None, **options):
+        """Join ordered boundary vertex lists. Start at second[offset], then step +1 or -1."""
+        first, second = list(first), list(second)
+        n = len(first)
+        if (n < 3 or len(second) != n or type(offset) is not int or not 0 <= offset < n
+                or any(type(i) is not int or not 0 <= i < 2**32 for i in first + second)
+                or len(set(first + second)) != 2*n):
+            raise ValueError("expected disjoint equal rings and an in-range offset")
+        _flags(reverse)
+        return self._stack_edit("bridge_loops", options, first=first, second=second,
+                              offset=offset, reverse=reverse, **_fields(material=material, tag=tag))
+
+    def bisect(self, point, normal, *, space, keep="positive", cap=False, cap_material=None,
+               coplanar="keep", tag=None, **options):
+        """Keep one side of a local or world plane, optionally closing simple cut loops."""
+        if space not in ("local", "world") or keep not in ("positive", "negative"):
+            raise ValueError("expected local or world and positive or negative")
+        _flags(cap)
+        if coplanar not in ("keep", "discard") or not cap and (cap_material is not None or tag is not None):
+            raise ValueError("expected keep or discard, and cap=True for cap_material or tag")
+        return self._stack_edit("bisect", options, point=_finite_components(point, 3, "point"),
+                              normal=_direction(normal), space=space, keep=keep, cap=cap,
+                              coplanar=coplanar, **_fields(cap_material=cap_material, tag=tag))
 
     def weld(self, distance, scope="boundary", **options):
         return self._modifier("weld", ["weld", self.id, distance, scope], options,
@@ -345,7 +1020,7 @@ class Edit(_Modifiers):
         self._ops = []
 
     def part(self, part):
-        self.id = part
+        self.id = _part_id(part)
         return self
 
     def _add(self, compact, *operations):
@@ -357,6 +1032,53 @@ class Edit(_Modifiers):
             self._tuples.append(compact)
         self._ops.extend(operations)
         return self
+
+    def set_reference(self, reference, resource, translation=None, rotation_xyzw=None,
+                      scale=None, **options):
+        """Insert or replace a complete scene reference, including its transform."""
+        options.setdefault("transform", _placement(translation, rotation_xyzw, scale))
+        return self._add(None, dict(op="set_reference", reference=reference,
+                                    value=dict(resource=resource, **options)))
+
+    def override(self, target, **changes):
+        self.pk._require_prefabs()
+        fields = []
+        for key, value in changes.items():
+            if key == "node":
+                if not isinstance(value, dict) or not value:
+                    raise ValueError("node expects a nonempty dictionary of fields")
+                fields.extend(("node." + k, v) for k, v in value.items())
+            else:
+                fields.append((key, value))
+        if not fields:
+            raise ValueError("override requires one or more fields")
+        return self._add(None, *(dict(op="override", target=target, field=k, value=v)
+                                 for k, v in fields))
+
+    def _prefab(self, op, target, **params):
+        self.pk._require_prefabs()
+        return self._add(None, _fields(op=op, target=target, **params))
+
+    def apply_override(self, target, field=None, *, to, source_hash=None):
+        return self._prefab("apply_override", target, field=field, to=to, source_hash=source_hash)
+
+    def revert_override(self, target, field=None):
+        return self._prefab("revert_override", target, field=field)
+
+    def make_unique(self, target, name):
+        return self._prefab("make_unique", target, name=name)
+
+    def create_variant(self, target, name):
+        return self._prefab("create_variant", target, name=name)
+
+    def unpack(self, target):
+        return self._prefab("unpack", target)
+
+    def unpack_all(self, target):
+        return self._prefab("unpack_all", target)
+
+    def edit_group(self, target, ops):
+        return self._prefab("edit_group", target, ops=list(ops))
 
     def _modifier(self, kind, compact, options, **params):
         modifier = dict(kind=kind, id=f"edit.{self.base_revision}.{len(self._ops)+1}",
@@ -382,23 +1104,19 @@ class Edit(_Modifiers):
                               modifier_id=modifier_id, enabled=enabled))
 
     def texture(self, material, slot, binding):
+        if slot != "albedo":
+            raise ValueError("use inspect_asset to review existing PBR maps")
         texture = binding if isinstance(binding, dict) else dict(uri=binding)
         return self._add(["texture", material, slot, binding],
                          dict(op="set_texture", material=material, slot=slot, texture=texture))
 
-    def uv_project(self, channel="uv0", method="box", tile_size=1, output="authored", **options):
-        params = _fields(channel=channel, method=method, tile_size=tile_size, output=output, **options)
-        return self._add(["uv_project", self.id, params],
-                         dict(op="uv_project", part=self.id, **params))
-
-    def uv_transform(self, channel="uv0", **options):
-        return self._add(["uv_transform", self.id, channel, options],
-                         dict(op="uv_transform", part=self.id, channel=channel, **options))
-
     def freeze(self, through, checkpoint_id, profile="final"):
+        """Queue a checkpoint through the given modifier ID inclusive. Keep the recipe."""
         return self._add(["freeze", self.id, through, checkpoint_id, profile],
                          dict(op="freeze_modifiers", part=self.id, through=through,
                               checkpoint_id=checkpoint_id, profile=profile, retain_recipe=True))
+
+    freeze_modifiers = freeze
 
     def _send(self, check=None, see=None, **options):
         if not self._ops:
@@ -407,7 +1125,7 @@ class Edit(_Modifiers):
             if check is not None:
                 return self.pk.check(**_validation(check), **options)
             raise ValueError("empty edit")
-        capture_keys = {"target", "direction", "preset", "style", "size", "isolate", "hide",
+        capture_keys = {"target", "look_at", "direction", "preset", "style", "size", "isolate", "hide",
                         "wire_color", "wire_width", "distance", "projection", "fov_deg", "refs"}
         if self._tuples and (not see or see.keys() <= capture_keys):
             request = _fields(s=self.scene_id, r=self.base_revision, id=self.operation_id,
@@ -432,7 +1150,7 @@ class Edit(_Modifiers):
 
     def capture(self, target=None, direction="iso_fr", check=None, out_dir=None,
                 expand=False, dry_run=False, **options):
-        see = _capture(self.id if target is None else target, direction, **options)
+        see = _capture(self.id if target is None else _target(self.id, target), direction, **options)
         if not self._ops:
             return self.pk.inspect(see, out_dir=out_dir)
         return self._send(check=check, see=see, artifact_dir=out_dir, expand=expand, dry_run=dry_run)
@@ -490,18 +1208,150 @@ def curve_segments(radius, tolerance=0.0005, min_seg=8, max_seg=64) -> int:
     return max_seg if angle == 0 else min(max_seg, max(min_seg, math.ceil(math.pi / angle)))
 
 
+def pixel_tolerance(distance, fov_deg, height_px, pixels=.5):
+    """Metres spanning pixels at a given camera depth and vertical FOV."""
+    if (_number(distance, "distance") <= 0 or not 0 < _number(fov_deg, "fov_deg") < 180
+            or type(height_px) is not int or height_px <= 0 or _number(pixels, "pixels") <= 0):
+        raise ValueError("expected positive distance, height_px, pixels and 0 < fov_deg < 180")
+    return 2 * distance * math.tan(math.radians(fov_deg) * .5) * pixels / height_px
+
+
+def adaptive_curve(point, *, tolerance=.0005, segments=4, max_segments=4096, closed=False):
+    """Sample a 2D profile or 3D path on t=0..1. Test quarter-point chord error.
+
+    Supply enough initial segments to expose narrow features. Closed curves
+    must return to their starting point. The closing vertex is not repeated.
+    """
+    if (_number(tolerance, "tolerance") <= 0 or type(segments) is not int
+            or type(max_segments) is not int or not (3 if closed else 1) <= segments <= max_segments):
+        raise ValueError("invalid tolerance or segment budget")
+    start = tuple(point(0.))
+    if len(start) not in (2, 3):
+        raise ValueError("expected 2D or 3D curve points")
+    cache = {0.: _finite_components(start, len(start), "curve point")}
+
+    def sample(t):
+        if t not in cache:
+            cache[t] = _finite_components(tuple(point(t)), len(start), "curve point")
+        return cache[t]
+
+    if closed and math.dist(sample(1.), start) > tolerance:
+        raise ValueError("closed curve endpoints differ")
+    if closed:
+        cache[1.] = start
+    points = [start]
+    stack = [(i/segments, (i+1)/segments) for i in reversed(range(segments))]
+    while stack:
+        lo, hi = stack.pop()
+        a, b = sample(lo), sample(hi)
+        chord = tuple(y-x for x, y in zip(a, b))
+        length2 = sum(x*x for x in chord)
+        for fraction in (.5, .25, .75):
+            p = sample(lo+(hi-lo)*fraction)
+            d = sum((x-y)*c for x, y, c in zip(p, a, chord))
+            u = max(0., min(1., d/length2)) if length2 else 0.
+            if math.dist(p, tuple(x+u*c for x, c in zip(a, chord))) > tolerance:
+                mid = (lo+hi)*.5
+                if len(points)+len(stack) >= max_segments or not lo < mid < hi:
+                    raise ValueError("curve tolerance exceeds max_segments")
+                stack.extend(((mid, hi), (lo, mid)))
+                break
+        else:
+            points.append(b)
+    return points[:-1] if closed else points
+
+
+def _relief(size, height, tolerance, subdivisions, max_depth, max_triangles):
+    """Sample a height function with a shared integer lattice on cell borders."""
+    from bisect import bisect_left
+    from collections import defaultdict
+    from functools import lru_cache
+
+    w, h = _finite_components(_pair(size), 2, "size")
+    nx, ny = _pair(subdivisions)
+    if (min(w, h, _number(tolerance, "tolerance")) <= 0
+            or any(type(n) is not int or n <= 0 for n in (nx, ny, max_triangles))
+            or type(max_depth) is not int or not 0 <= max_depth <= 24):
+        raise ValueError("invalid relief sampling parameters")
+    if 2*nx*ny > max_triangles:
+        raise ValueError("initial relief grid exceeds max_triangles")
+    step = 2 << max_depth
+    dx, dy = w/(nx*step), h/(ny*step)
+
+    @lru_cache(maxsize=None)
+    def z(i, j):
+        return _number(height(i*dx-w*.5, j*dy-h*.5), "height")
+
+    leaves, corners = [], set()
+    stack = [(x*step, y*step, step) for x in reversed(range(nx)) for y in reversed(range(ny))]
+    while stack:
+        x, y, s = stack.pop()
+        u, v, d = x+s, y+s, s//2
+        a, b, c, e = z(x,y), z(u,y), z(u,v), z(x,v)
+        # Use the shorter 3D diagonal. Test its center and each edge midpoint.
+        first = abs(a-c) <= abs(b-e)
+        error = max(abs(z(x+d,y+d) - .5*(a+c if first else b+e)),
+                    abs(z(x+d,y) - .5*(a+b)), abs(z(u,y+d) - .5*(b+c)),
+                    abs(z(x+d,v) - .5*(c+e)), abs(z(x,y+d) - .5*(e+a)))
+        if error > tolerance:
+            if d == 1 or 2*(len(stack)+len(leaves)+4) > max_triangles:
+                raise ValueError("relief tolerance exceeds max_depth or max_triangles")
+            stack.extend([(x+d,y+d,d), (x,y+d,d), (x+d,y,d), (x,y,d)])
+        else:
+            leaves.append((x, y, u, v, first))
+            corners.update(((x,y), (u,y), (u,v), (x,v)))
+
+    # Include every finer neighbor's edge points before triangulating a leaf.
+    # Only transition cells need a center vertex, even across several levels.
+    rows, cols = defaultdict(list), defaultdict(list)
+    for x, y in sorted(corners):
+        rows[y].append(x)
+        cols[x].append(y)
+
+    def between(values, lo, hi):
+        return values[bisect_left(values, lo)+1:bisect_left(values, hi)]
+
+    vertices, faces, ids = [], [], {}
+
+    def index(x, y):
+        if (x, y) not in ids:
+            ids[x,y] = len(vertices)
+            vertices.append((x*dx-w*.5, y*dy-h*.5, z(x,y)))
+        return ids[x,y]
+
+    for x, y, u, v, first in leaves:
+        a, b, c, e = index(x,y), index(u,y), index(u,v), index(x,v)
+        ring = [a, *(index(i,y) for i in between(rows[y], x, u)),
+                b, *(index(u,j) for j in between(cols[u], y, v)),
+                c, *(index(i,v) for i in reversed(between(rows[v], x, u))),
+                e, *(index(x,j) for j in reversed(between(cols[x], y, v)))]
+        if len(ring) == 4:
+            faces.extend(((a,b,c), (a,c,e)) if first else ((a,b,e), (b,c,e)))
+        else:
+            center = index((x+u)//2, (y+v)//2)
+            faces.extend((center,i,j) for i,j in zip(ring,ring[1:]+ring[:1]))
+        if len(faces) > max_triangles:
+            raise ValueError("stitched relief exceeds max_triangles")
+    return vertices, faces
+
+
 class _Selector(dict):
     """A JSON-native SelectorAst. Space and guard belong to the entire predicate."""
 
     def _combine(self, op, other):
         if not isinstance(other, _Selector) or self["domain"] != other["domain"]:
             raise ValueError("combine selectors from the same domain")
+        if "grow" in self or "grow" in other:
+            raise ValueError("combine seeds before grow()")
         if "guard" in self or "guard" in other:
             raise ValueError("apply expect() to the combined selector")
         if "space" in self and "space" in other and self["space"] != other["space"]:
             raise ValueError("conflicting selector spaces")
+        if "nearest" in self and "nearest" in other and self["nearest"] != other["nearest"]:
+            raise ValueError("use one nearest point per selection")
         return _Selector(domain=self["domain"], where={op: [self["where"], other["where"]]},
-                         **_fields(space=self.get("space", other.get("space"))))
+                         **_fields(space=self.get("space", other.get("space")),
+                                   nearest=self.get("nearest", other.get("nearest"))))
 
     def __and__(self, other):
         return self._combine("and", other)
@@ -510,7 +1360,30 @@ class _Selector(dict):
         return self._combine("or", other)
 
     def __invert__(self):
+        if "grow" in self:
+            raise ValueError("invert seeds before grow()")
+        if "nearest" in self:
+            raise ValueError("negate predicates before applying nearest()")
         return _Selector(self, where={"not": self["where"]})
+
+    def grow(self, steps=None, *, max_angle_deg=None, stop_at_material=False,
+             stop_at_hard_edge=False, stop_at_uv_seam=False):
+        """Grow face seeds across shared edges. Omit steps for the connected region."""
+        if self["domain"] != "face" or "grow" in self or "guard" in self:
+            raise ValueError("grow face seeds once, before expect()")
+        if steps is not None and (type(steps) is not int or not 0 <= steps < 2**32):
+            raise ValueError("expected nonnegative integer steps")
+        if max_angle_deg is not None and not 0 <= _number(max_angle_deg, "max_angle_deg") <= 180:
+            raise ValueError("expected max_angle_deg in [0, 180]")
+        _flags(stop_at_material, stop_at_hard_edge, stop_at_uv_seam)
+        return _Selector(self, grow=_fields(steps=steps, max_angle_deg=max_angle_deg,
+                                           stop_at_material=stop_at_material,
+                                           stop_at_hard_edge=stop_at_hard_edge,
+                                           stop_at_uv_seam=stop_at_uv_seam))
+
+    def nearest(self, point):
+        """Pick the nearest matching center in each part. Ties use the lowest ID."""
+        return _Selector(self, nearest=point)
 
     def space(self, space):
         if space not in ("local", "world"):
@@ -536,11 +1409,46 @@ class _Domain:
     def _geo(self, kind, **params):
         return _Selector(domain=self.domain, where=dict(geometric=_fields(kind=kind, **params)))
 
+    def all(self):
+        return self._geo("all")
+
     def _semantic(self, **params):
         return _Selector(domain=self.domain, where=dict(semantic=params))
 
-    def bounds(self, min, max):
-        return self._geo("bounds", bounds=dict(min=min, max=max))
+    def bounds(self, min, max, mode=None):
+        """World-space box, including when .space("local") is set on a selector."""
+        return self._geo("bounds", bounds=dict(min=min, max=max), mode=mode)
+
+    def local_bounds(self, min, max, mode=None):
+        """Box in the part's own coordinates, before placement."""
+        return self._geo("bounds", bounds=dict(min=min, max=max), mode=mode, space="local")
+
+    def island(self, seed=None, *, vertex=None, edge=None, face=None):
+        """Match a vertex-connected island. The seed can be in any domain."""
+        fields = _fields(vertex=vertex, edge=edge, face=face)
+        if seed is not None:
+            if fields or not isinstance(seed, str) or not seed.startswith(("f:", "e:", "v:")):
+                raise ValueError("expected one island seed, e.g. 'f:3' or vertex=1")
+            fields[{"f": "face", "v": "vertex", "e": "edge"}[seed[0]]] = int(seed[2:])
+        if len(fields) != 1 or any(type(v) is not int or v < 0 for v in fields.values()):
+            raise ValueError("expected one nonnegative island seed")
+        return self._geo("island", **fields)
+
+    def indices(self, *indices):
+        if len(indices) == 1 and isinstance(indices[0], (list, tuple, range)):
+            indices = indices[0]
+        return self._geo("indices", indices=list(indices))
+
+    def near(self, point, radius):
+        return self._geo("near_point", point=point, radius=radius)
+
+    def nearest(self, point, radius=None):
+        """Closest center in this domain, optionally limited to a radius."""
+        if radius is None:
+            return self.all().nearest(point)
+        return self.near(point, radius).nearest(point)
+
+    world_bounds = bounds
 
     def tag(self, t):
         return self._semantic(tag=t)
@@ -548,6 +1456,9 @@ class _Domain:
 
 class _Vertices(_Domain):
     domain = "vertex"
+
+    def loose(self):
+        return self._geo("loose")
 
 
 class _SurfaceDomain(_Domain):
@@ -560,6 +1471,9 @@ class _SurfaceDomain(_Domain):
 
 class _Faces(_SurfaceDomain):
     domain = "face"
+
+    def sides(self, count):
+        return self._geo("sides", count=count)
 
     def top(self):
         return self._geo("top")
@@ -587,6 +1501,12 @@ class _Faces(_SurfaceDomain):
 
 class _Edges(_SurfaceDomain):
     domain = "edge"
+
+    def between(self, a, b):
+        return self._geo("endpoints", vertices=[a, b])
+
+    def loose(self):
+        return self._geo("loose")
 
     def sharp(self, min_angle=35.0):
         return self._geo("sharp", min_angle_deg=min_angle)
@@ -882,12 +1802,14 @@ class Geo(_Node):
                    mode=mode, axis=_axis(axis), **options)
 
     @staticmethod
-    def loft(sections, closed_v=False, caps=None, **options):
+    def loft(sections, closed_v=False, caps=None, *, preserve_samples=None, **options):
         rings = [s._ring() if isinstance(s, Section) else s for s in sections]
-        return Geo("loft", sections=rings, closed_v=closed_v, caps=caps, **options)
+        return Geo("loft", sections=rings, closed_v=closed_v, caps=caps,
+                   preserve_samples=preserve_samples, **options)
 
     @staticmethod
     def sweep(profile, path, frame="bishop", miter_limit=None, up_hint=None, **options):
+        """Build geometry from a profile along a path. For swing clearance use checks."""
         return Geo("sweep", profile=_as_profile(profile), path=_curve(path), frame=frame,
                    miter_limit=miter_limit, up_hint=_axis(up_hint), **options)
 
@@ -917,6 +1839,15 @@ class Geo(_Node):
     def curve_shell(path, profile, thickness, offset=None):
         return Geo("curve_shell", path=_curve(path), profile=_as_profile(profile),
                    thickness=thickness, offset=offset)
+
+    @staticmethod
+    def relief(size, height, *, tolerance=.0005, subdivisions=4, max_depth=6, max_triangles=100000):
+        """Open XY patch centered at zero. Sample height(x,y) in metres along +Z.
+
+        Initial cells must resolve the smallest feature. Only cells with excessive
+        sampled interpolation error subdivide. Use solidify() to add a rim and back.
+        """
+        return Geo.poly_build(*_relief(size, height, tolerance, subdivisions, max_depth, max_triangles))
 
     @staticmethod
     def poly_build(vertices, faces, **options):
@@ -1036,6 +1967,19 @@ class PartHandle(_Modifiers):
         self.id = id
         self._part = scene._doc["parts"][id]
 
+    def _active_variant(self):
+        name = self._part.get("variant") or "default"
+        return self._part.get("variants", {}).get(name, {})
+
+    def _require_inherited(self, field):
+        if self._active_variant().get(field) is not None:
+            name = self._part.get("variant") or "default"
+            raise ValueError(f"{self.id}: active variant {name} replaces {field}. "
+                             f"Edit variants.{name}.{field} or omit it to inherit the base value.")
+
+    def _attached_uvs(self):
+        return self._active_variant().get("uv_attachments", self._part.get("uv_attachments", {}))
+
     @property
     def node_id(self):
         return self._part["geometry"]
@@ -1113,6 +2057,61 @@ class PartHandle(_Modifiers):
         rotation = trs.get("rotation_xyzw") if rot_deg is None else _quat(*rot_deg)
         return self._copy_at(xyz, rotation, trs.get("scale") if scale is None else scale, id)
 
+    def place_instances(self, placements):
+        """Move this part to the first record, add the rest as instances, return self.
+
+        Use a source without instances or a relation controlling its pose.
+        A record's rotation is absolute when present. Validate before any edit.
+        """
+        doc = self.scene._doc
+        instances = doc.get("instances", {})
+        if any(i["part"] == self.id for i in instances.values()):
+            raise ValueError(f"{self.id} already has instances")
+        for key, relation in doc.get("relations", {}).items():
+            kind = relation["kind"]
+            if kind in ("inside", "keep_clear") or (
+                    kind == "supported_by" and relation.get("mode") == "validate"):
+                continue
+            owner = relation.get("source", relation.get("part"))
+            if (owner.get("part") if isinstance(owner, dict) else owner) == self.id:
+                raise ValueError(f"{self.id} is positioned by relation {key}")
+        # The exporter flattens each instance/part pair into one dotted ID.
+        exported = {f"{key}.{item['part']}" for key, item in instances.items()}
+        source = self._part.get("transform", {})
+        scale = source.get("scale")
+        if scale is not None and 0 in _finite_components(scale, 3, "scale"):
+            raise ValueError("scale must be nonsingular")
+        base = source.get("rotation_xyzw")
+        if base is not None:
+            base = _unit_rotation(base)
+        first, copies = None, {}
+        for i, record in enumerate(placements):
+            if not isinstance(record, (PathPlacement, SurfacePlacement)):
+                raise TypeError(f"expected a PathPlacement or SurfacePlacement at index {i}")
+            rotation = base if record.rotation_xyzw is None else record.rotation_xyzw
+            size = scale
+            if isinstance(record, SurfacePlacement):
+                size = [v * record.scale for v in (scale or [1, 1, 1])]
+                if 0 in _finite_components(size, 3, "placement scale"):
+                    raise ValueError("placement scale must be nonsingular")
+            transform = _placement(record.position, rotation, size)
+            if i == 0:
+                first = transform
+            else:
+                name = f"{self.id}.i.{i}"
+                if name in instances:
+                    raise ValueError(f"duplicate instances id {name}")
+                export_id = f"{name}.{self.id}"
+                if export_id in doc["parts"] or export_id in exported:
+                    raise ValueError(f"duplicate export id {export_id}")
+                copies[name] = dict(part=self.id, transform=transform)
+        if first is None:
+            raise ValueError("expected at least one placement")
+        self._part["transform"] = first
+        if copies:
+            doc.setdefault("instances", {}).update(copies)
+        return self
+
     def radial_instances(self, count, center=(0, 0, 0), radius=0.0, axis="y",
                          angle_deg=360.0, orient=True, start_angle_deg=0.0):
         """Place the original first. Positive angles follow the right-hand rule."""
@@ -1178,8 +2177,11 @@ class PartHandle(_Modifiers):
         return self
 
     def fair(self, iterations=1, strength=0.5, method="taubin", **options):
+        """Relax vertex positions. This can change the silhouette."""
         return self._modifier("fair", None, options, iterations=iterations,
                               strength=strength, method=method)
+
+    relax_vertices = fair
 
     def displace(self, amount, direction=None, seed=None, frequency=None, **options):
         return self._modifier("displace", None, options, amount=amount, direction=direction,
@@ -1188,13 +2190,6 @@ class PartHandle(_Modifiers):
     def qem_decimate(self, target_ratio, max_error=None, **options):
         return self._modifier("qem_decimate", None, options, target_ratio=target_ratio,
                               max_error=max_error)
-
-    def uv_project(self, channel="uv0", method="box", tile_size=1, output="authored", **options):
-        return self._modifier("uv_project", None, options, channel=channel, method=method,
-                              tile_size=tile_size, output=output)
-
-    def uv_transform(self, channel="uv0", **options):
-        return self._modifier("uv_transform", None, options, channel=channel)
 
     def _geometry(self, op, **params):
         node_id = self.scene._available(f"{self.id}.{op}")
@@ -1242,7 +2237,11 @@ Part = PartHandle
 
 
 class SceneBuilder:
-    """Build SceneDocument JSON. Dimensions are metres. Use node_only=True for cutters."""
+    """Build SceneDocument JSON in metres, e.g. Scene("Panel_01").
+
+    The scene_id must match [A-Za-z_][A-Za-z0-9_.-]* (no spaces).
+    Use node_only=True for cutters.
+    """
 
     def __init__(self, scene_id, **options):
         self._doc = dict(schema_version=1, scene_id=scene_id, units="m", nodes={}, parts={}, **options)
@@ -1256,8 +2255,10 @@ class SceneBuilder:
         entries[id] = _fields(**data)
         return self
 
-    def material(self, name, base_color=(1, 1, 1, 1), metallic=0.0, roughness=0.5, emissive=None,
-                 albedo=None, preview_projection=None, preview_tile_size=None, **options):
+    def material(self, name, base_color=(1, 1, 1, 1), *,
+                 albedo=None, preview_projection=None, preview_tile_size=None):
+        """Name a slot and provide an inspection tint or existing albedo image."""
+        options = {}
         if base_color is not None and len(base_color) == 3:
             base_color = [*base_color, 1]
         if albedo is not None:
@@ -1265,8 +2266,7 @@ class SceneBuilder:
                 key = "resource" if albedo in self._doc.get("resources", {}) else "uri"
                 albedo = {key: os.fspath(albedo)}
             options["textures"] = {**options.get("textures", {}), "albedo": albedo}
-        return self._put("materials", name, dict(base_color=base_color, metallic=metallic,
-                         roughness=roughness, emissive=emissive, preview_projection=preview_projection,
+        return self._put("materials", name, dict(base_color=base_color, preview_projection=preview_projection,
                          preview_tile_size=preview_tile_size, **options))
 
     def resource(self, id, uri, kind="texture", **options):
@@ -1329,7 +2329,7 @@ class SceneBuilder:
         return self._shape(id, "box", min=min, size=size, **options)
 
     def cylinder(self, id, radius, height, segments=32, center=(0, 0, 0), axis=(0, 1, 0), **options):
-        return self._shape(id, "cylinder", center=center, axis=axis, radius=radius,
+        return self._shape(id, "cylinder", center=center, axis=_axis(axis), radius=radius,
                            height=height, segments=segments, **options)
 
     def cone(self, id, bottom_radius, height, top_radius=0, segments=32, **options):
@@ -1358,12 +2358,16 @@ class SceneBuilder:
                            segments=segments, **options)
 
     def disk(self, id, radius, normal=(0, 1, 0), segments=32, **options):
-        return self._shape(id, "disk", radius=radius, normal=normal, segments=segments, **options)
+        return self._shape(id, "disk", radius=radius, normal=_axis(normal), segments=segments, **options)
 
     def plane(self, id, size, center=(0, 0, 0), **options):
+        if "normal" in options:
+            options["normal"] = _axis(options["normal"])
         return self._shape(id, "plane", size=size, center=center, **options)
 
     def grid(self, id, size, subdivisions_x=1, subdivisions_y=1, **options):
+        if "normal" in options:
+            options["normal"] = _axis(options["normal"])
         return self._shape(id, "grid", size=size, subdivisions_x=subdivisions_x,
                            subdivisions_y=subdivisions_y, **options)
 
@@ -1371,6 +2375,8 @@ class SceneBuilder:
         return self.node(id, "profile", outer=outer, holes=holes, **options)
 
     def _profile(self, part, profile):
+        if isinstance(profile, Profile):
+            return self._emit(profile, part)
         if isinstance(profile, str):
             return profile
         params = profile if isinstance(profile, dict) else dict(outer=profile)
@@ -1387,7 +2393,9 @@ class SceneBuilder:
         """Sections are {profile, transform?} or (profile, translation) pairs along Z."""
         rings = []
         for section in sections:
-            if isinstance(section, dict):
+            if isinstance(section, Section):
+                ring = section._ring()
+            elif isinstance(section, dict):
                 ring = dict(section)
             elif isinstance(section, str):
                 ring = dict(profile=section)
@@ -1396,11 +2404,13 @@ class SceneBuilder:
                 if isinstance(offset, (int, float)):
                     offset = [0, 0, offset]
                 ring = dict(profile=profile, transform=dict(translation=offset))
-            ring["profile"] = self._profile(id, ring["profile"])
+            if "profile" in ring:
+                ring["profile"] = self._profile(id, ring["profile"])
             rings.append(ring)
         return self._shape(id, "loft", sections=rings, **options)
 
     def sweep(self, id, profile, path, frame="bishop", **options):
+        """Build geometry from a profile along a path. For swing clearance use checks."""
         return self._shape(id, "sweep", profile=self._profile(id, profile), path=_curve(path),
                            frame=frame, **options)
 
@@ -1446,6 +2456,7 @@ class SceneBuilder:
         return self._put("instances", id, dict(part=part, **options))
 
     def relation(self, id, kind, **options):
+        """Add a relation and return this builder. inside and keep_clear only validate."""
         return self._put("relations", id, dict(kind=kind, **options))
 
     def reference(self, id, resource, translation=None, rotation_xyzw=None, scale=None, **options):

@@ -83,6 +83,16 @@ pub(crate) fn check_ring(ring: &[DVec2], min_edge: f64) -> Result<()> {
 }
 
 impl Profile2D {
+    /// True only when neither simple ring contains or touches the other.
+    /// Used by cutters that support independent caps but no nested holes.
+    pub fn rings_disjoint(a: &[DVec2], b: &[DVec2]) -> bool {
+        !a.is_empty()
+            && !b.is_empty()
+            && !contains(a, b[0])
+            && !contains(b, a[0])
+            && !segments(a).any(|(p, q)| segments(b).any(|(r, s)| intersects(p, q, r, s)))
+    }
+
     pub fn new(outer: Vec<DVec2>, holes: Vec<Vec<DVec2>>) -> Result<Self> {
         let mut profile = Self { outer, holes };
         profile.normalize_winding();

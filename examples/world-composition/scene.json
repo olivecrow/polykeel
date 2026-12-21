@@ -38,10 +38,10 @@
   },
   "active_layers": ["structure", "detail", "dressing"],
   "materials": {
-    "paving": {"base_color": [0.38, 0.35, 0.31, 1], "roughness": 0.9, "preview_projection": "world_box"},
-    "limestone": {"base_color": [0.7, 0.65, 0.49, 1], "roughness": 0.85},
-    "bronze": {"base_color": [0.45, 0.27, 0.12, 1], "metallic": 0.8, "roughness": 0.45},
-    "ochre": {"base_color": [0.93, 0.59, 0.13, 1], "roughness": 0.8}
+    "paving": {"base_color": [0.38, 0.35, 0.31, 1], "preview_projection": "world_box"},
+    "limestone": {"base_color": [0.7, 0.65, 0.49, 1]},
+    "bronze": {"base_color": [0.45, 0.27, 0.12, 1]},
+    "ochre": {"base_color": [0.93, 0.59, 0.13, 1]}
   },
   "nodes": {
     "plaza_slab": {"op": "box", "min": [-12, -0.3, -10], "size": [24, 0.3, 20]},

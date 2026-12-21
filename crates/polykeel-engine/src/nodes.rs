@@ -85,29 +85,10 @@ pub fn curve(path: &CurvePath) -> k::CurvePath {
             if !closed.unwrap_or(false) && tension.is_none() {
                 return k::CurvePath::CatmullRom(points.clone());
             }
-            let mut p = points.clone();
-            if closed.unwrap_or(false) {
-                p.push(p[0]);
-            }
+            // Preserve the legacy 12 samples per span for sweeps and along_path.
+            let closed = closed.unwrap_or(false);
             let mut out = vec![];
-            let scale = (1. - tension.unwrap_or_default()) / 6.;
-            for (i, w) in p.windows(2).enumerate() {
-                let [a, b] = [w[0], w[1]];
-                let prev = if i > 0 {
-                    p[i - 1]
-                } else if closed.unwrap_or(false) {
-                    p[p.len() - 2]
-                } else {
-                    2. * a - b
-                };
-                let next = p.get(i + 2).copied().unwrap_or_else(|| {
-                    if closed.unwrap_or(false) {
-                        p[1]
-                    } else {
-                        2. * b - a
-                    }
-                });
-                let (u, v) = (a + scale * (b - prev), b - scale * (next - a));
+            for [a, u, v, b] in k::catmull_cubics(points, closed, tension.unwrap_or_default()) {
                 for j in 0..12 {
                     let t = j as f64 / 12.;
                     let s = 1. - t;
@@ -116,7 +97,11 @@ pub fn curve(path: &CurvePath) -> k::CurvePath {
                     );
                 }
             }
-            out.extend(p.last());
+            out.extend(if closed {
+                points.first()
+            } else {
+                points.last()
+            });
             k::CurvePath::Polyline(out)
         }
     }
@@ -246,6 +231,9 @@ fn append(out: &mut Generated, src: &Generated, t: Transform3) -> Result<()> {
         out.mesh.edge_creases.insert((a + base, b + base), w);
     }
     out.mesh
+        .loose_edges
+        .extend(src.loose_edges.iter().map(|(a, b)| (a + base, b + base)));
+    out.mesh
         .hard_edges
         .extend(src.hard_edges.iter().map(|(a, b)| (a + base, b + base)));
     out.mesh
@@ -328,6 +316,8 @@ pub fn generate(
     cache: &Cache,
     doc: &SceneDocument,
     base: &Path,
+    legacy_snapshot: bool,
+    imported_materials: &mut BTreeMap<MaterialSlotId, MaterialDef>,
 ) -> Result<Output> {
     use NodeOp::*;
     let tags = BTreeMap::new();
@@ -644,6 +634,7 @@ pub fn generate(
         Loft {
             sections,
             closed_v,
+            preserve_samples,
             caps: c,
             tags_by_role,
             ..
@@ -666,11 +657,12 @@ pub fn generate(
                 })
                 .collect::<Result<Vec<_>>>()?;
             let closed = closed_v.unwrap_or(false);
-            let mut loft = k::loft(
+            let mut loft = k::loft_with_sampling(
                 &rings,
                 true,
                 closed,
                 if closed { k::Caps::None } else { caps(*c) },
+                preserve_samples.unwrap_or(false),
             )?;
             if let Some(tags) = tags_by_role {
                 let mut table = ProvenanceTable::default();
@@ -1017,11 +1009,12 @@ pub fn generate(
                 volume.rotation_xyzw.unwrap_or(DQuat::IDENTITY),
                 volume.center,
             );
-            surface(k::project_decal(
+            surface(k::project_decal_compat(
                 &targets.iter().collect::<Vec<_>>(),
                 mat,
                 volume.size,
                 *normal_offset,
+                legacy_snapshot,
             )?)?
         }
         ProxyCollider { input, kind, .. } => surface(k::make_proxy_collider(
@@ -1088,15 +1081,16 @@ pub fn generate(
                         }
                     }),
             };
-            let mut t = if path
+            let imported = if path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("obj"))
             {
                 io::import_obj(&path)?.normalized(&opts)?
             } else {
                 io::import_gltf(&path, Some(&opts))?
-            }
-            .mesh;
+            };
+            *imported_materials = imported.materials;
+            let mut t = imported.mesh;
             if budget
                 .max_vertices
                 .is_some_and(|n| t.positions.len() as u64 > n)

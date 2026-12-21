@@ -1,4 +1,5 @@
 //! One-shot Keel v1. This module is standalone so each product ships independently.
+mod catalog;
 mod json;
 mod output;
 pub mod schema;
@@ -69,10 +70,12 @@ pub fn check_cancel() -> Result<()> {
 }
 
 pub struct Job {
+    pub base_dir: PathBuf,
     pub op: String,
     pub id: String,
     pub params: Value,
     pub preview: bool,
+    pub inline_asset: Option<Value>,
     inputs: std::collections::BTreeMap<String, PathBuf>,
     output: Option<PathBuf>,
 }
@@ -80,17 +83,27 @@ impl Job {
     pub fn input(&self, key: &str) -> Option<&Path> {
         self.inputs.get(key).map(PathBuf::as_path)
     }
-    fn from_value(op: &str, v: &Value, base: &Path) -> Result<Self> {
+    fn from_value(op: &str, mut v: Value, base: &Path) -> Result<Self> {
         let mut inputs = std::collections::BTreeMap::new();
-        for (role, value) in v["inputs"].as_object().unwrap() {
-            let path = base.join(value.as_str().unwrap());
+        let mut inline_asset = None;
+        for (role, value) in v["inputs"].as_object_mut().unwrap() {
+            if role == "asset" && value.is_object() {
+                inline_asset = Some(value.take());
+                continue;
+            }
+            let path = base.join(value.as_str().ok_or_else(|| {
+                Failure::invalid("INVALID_INPUT", "Expected a file name")
+                    .at(format!("inputs.{role}"))
+            })?);
             regular_file(&path, &format!("inputs.{role}"))?;
             inputs.insert(role.clone(), path);
         }
         Ok(Self {
+            base_dir: base.to_owned(),
             op: op.into(),
             id: v["request_id"].as_str().unwrap().into(),
-            params: v["params"].clone(),
+            inline_asset,
+            params: v["params"].take(),
             preview: v["dry_run"] == true,
             inputs,
             output: v["output_dir"].as_str().map(|p| base.join(p)),
@@ -145,7 +158,16 @@ fn read_job(source: &str) -> Result<(PathBuf, Value)> {
             "Move large data to input files",
         ));
     }
-    Ok((base, parse(&data, "request")?))
+    let mut request = parse(&data, "request")?;
+    if request["inputs"]["asset"].is_object() {
+        polykeel_engine::asset::exact_coordinates(
+            &data,
+            &["inputs", "asset"],
+            &mut request["inputs"]["asset"],
+        )
+        .map_err(|e| Failure::invalid("INVALID_INPUT", e).at("inputs.asset"))?;
+    }
+    Ok((base, request))
 }
 
 fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
@@ -162,14 +184,30 @@ fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
     if known {
         out["operation"] = json!(selected)
     }
-    let identity = json!({"tool":tool::NAME,"interface_version":1,"version":VERSION});
+    let identity = json!({"tool":tool::NAME,"interface_version":1,"version":VERSION,"sdk_revision":tool::SDK_REVISION});
     if args == ["describe", "--json"] {
         *out = identity;
         out["operations"] = json!(tool::OPS);
         out["release_tag"] = json!(option_env!("KEEL_RELEASE_TAG"));
         out["limits"] = json!({"request_bytes":MAX_JOB_BYTES});
         tool::describe(out);
+        out["documentation"] = json!({
+            "index": catalog::INDEX,
+            "list": "describe --features --json",
+            "read": "describe --feature <name> --json"
+        });
         return Ok(0);
+    }
+    match args {
+        ["describe", "--features", "--json"] => {
+            *out = catalog::describe(identity, None)?;
+            return Ok(0);
+        }
+        ["describe", "--feature", name, "--json"] => {
+            *out = catalog::describe(identity, Some(name))?;
+            return Ok(0);
+        }
+        _ => {}
     }
     if let ["describe", _, "--schema", "--json"] = args {
         if !known {
@@ -227,7 +265,7 @@ fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
         );
     }
     schema::validate(&request, &spec.request(), "")?;
-    let job = Job::from_value(op, &request, &base)?;
+    let job = Job::from_value(op, request, &base)?;
     ctrlc::set_handler(|| CANCEL.store(true, Ordering::Relaxed))
         .map_err(|e| Failure::runtime("CANCEL_SETUP_FAILED", e))?;
     let timer = Instant::now();
@@ -238,14 +276,20 @@ fn dispatch(args: &[&str], out: &mut Value) -> Result<u8> {
         return Err(Failure::runtime("CHECK_INCOMPLETE", "No verdict"));
     }
     let code = if report.passed == Some(false) { 3 } else { 0 };
-    if code == 0
+    // A check that found defects is still a completed read-only audit.
+    if (code == 0 || op == "check")
         && let Some(stage) = stage
     {
         out["artifacts"] = json!(stage.publish(&job, &report)?)
     }
     out["passed"] = json!(report.passed);
     out["result"] = report.result;
-    if report.diagnostics.len() > 2 {
+    if report.diagnostics.len() > 2
+        || report
+            .diagnostics
+            .iter()
+            .any(|d| d.get("parts_total").is_some())
+    {
         out["diagnostics_total"] = json!(report.diagnostics.len());
         out["truncated"] = json!(true);
     }
@@ -268,13 +312,13 @@ pub fn run() -> ExitCode {
     }
     if utf8 && (args == ["--help"] || args == ["-h"]) {
         println!(
-            "{} {VERSION}\n  describe --json\n  describe <op> --schema --json\n  <op> --request job.json|- --json\nOperations: {}",
+            "{} {VERSION}\n  describe --json\n  describe --features --json\n  describe --feature <name> --json\n  describe <op> --schema --json\n  <op> --request job.json|- --json\nOperations: {}",
             tool::NAME,
             tool::OPS.join(", ")
         );
         return ExitCode::SUCCESS;
     }
-    let mut out = json!({"interface_version":1,"tool":tool::NAME,"version":VERSION,
+    let mut out = json!({"interface_version":1,"tool":tool::NAME,"version":VERSION,"sdk_revision":tool::SDK_REVISION,
         "request_id":null,"operation":null,"ok":false,"passed":null,"result":{},"diagnostics":[],"artifacts":[]});
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if !utf8 {
@@ -302,4 +346,13 @@ pub fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::from(status)
+}
+
+pub(crate) fn save_scene(
+    session: &polykeel_engine::Session,
+    path: &std::path::Path,
+) -> crate::Result<Vec<String>> {
+    Stage::save_scene(session, path).map_err(|e| {
+        crate::Error::params(e.details["message"].as_str().unwrap_or("scene save failed"))
+    })
 }

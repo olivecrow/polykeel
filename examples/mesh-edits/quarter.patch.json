@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "scene_id": "Bisect",
+  "base_revision": 1,
+  "operation_id": "quarter",
+  "ops": [
+    {
+      "op": "insert_modifier",
+      "part": "block",
+      "modifier": {
+        "id": "quarter",
+        "kind": "bisect",
+        "enabled": true,
+        "point": [
+          0,
+          0.5,
+          0
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "space": "world",
+        "keep": "negative",
+        "cap": true,
+        "cap_material": "cut"
+      }
+    }
+  ]
+}

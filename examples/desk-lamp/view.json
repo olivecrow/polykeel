@@ -1,0 +1,1 @@
+{"interface_version":1,"request_id":"lamp-view","inputs":{"scene":"scene.json"},"params":{"target":"shade","style":"simple_lit","isolate":true,"direction":"iso_fr"},"output_dir":"lamp-view"}

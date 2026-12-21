@@ -49,6 +49,7 @@ impl Falloff {
 pub enum DistanceMode {
     Euclidean,
     Connected,
+    Geodesic,
 }
 #[derive(Clone, Debug)]
 pub struct SpatialFalloffMask {
@@ -62,7 +63,7 @@ pub struct SpatialFalloffMask {
 }
 fn neighbors(m: &PolyMesh) -> Result<Vec<Vec<u32>>> {
     let mut adj = vec![vec![]; m.vertices.len()];
-    for &(a, b) in m.adjacency()?.incidence.keys() {
+    for &(a, b) in m.adjacency()?.incidence.keys().chain(&m.loose_edges) {
         adj[a as usize].push(b);
         adj[b as usize].push(a);
     }
@@ -101,6 +102,9 @@ impl SpatialFalloffMask {
     }
     /// Connected masks extend only over components containing a core sample.
     pub fn weights(&self, m: &PolyMesh) -> Result<Vec<f64>> {
+        if self.distance == DistanceMode::Geodesic {
+            return Err(Invalid("geodesic requires soft_move seeds"));
+        }
         match self.shape {
             MaskShape::Sphere { radius, .. } | MaskShape::Capsule { radius, .. } => {
                 positive(&[radius])?
@@ -243,11 +247,32 @@ pub fn soft_move_masked(
     pivot: DVec3,
     mask: &SpatialFalloffMask,
 ) -> Result<PolyMesh> {
+    soft_move_scaled(
+        m,
+        seeds,
+        translation,
+        rotation,
+        scale,
+        pivot,
+        mask,
+        DVec3::ONE,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn soft_move_scaled(
+    m: &PolyMesh,
+    seeds: &[u32],
+    translation: DVec3,
+    rotation: DQuat,
+    scale: DVec3,
+    pivot: DVec3,
+    mask: &SpatialFalloffMask,
+    edge_scale: DVec3,
+) -> Result<PolyMesh> {
     let MaskShape::Sphere { radius, .. } = mask.shape else {
         return Err(Invalid("expected spherical soft move mask"));
     };
-    let preserve = &mask.preserve;
-    let connected = mask.distance == DistanceMode::Connected;
     if radius < 0.
         || !radius.is_finite()
         || mask.falloff < 0.
@@ -265,39 +290,11 @@ pub fn soft_move_masked(
     {
         return Err(Invalid("invalid proportional transform"));
     }
-    let roots = if connected {
-        components(m, preserve)?
-    } else {
-        m.adjacency()?;
-        vec![0; m.vertices.len()]
-    };
-    let mut by_root: HashMap<usize, Vec<DVec3>> = HashMap::new();
-    for &id in seeds {
-        let p = m.vertices.get(id as usize).ok_or(Invalid("invalid seed"))?;
-        if !preserve.contains(&id) {
-            by_root.entry(roots[id as usize]).or_default().push(*p);
-        }
-    }
+    let seeds: VertexSet = seeds.iter().copied().collect();
     let mut pts = m.vertices.clone();
-    for (i, p) in pts.iter_mut().enumerate() {
-        if preserve.contains(&(i as u32)) {
-            continue;
-        }
-        let Some(src) = by_root.get(&roots[i]) else {
-            continue;
-        };
-        let d = src
-            .iter()
-            .map(|&q| p.distance_squared(q))
-            .fold(f64::INFINITY, f64::min)
-            .sqrt();
-        let w = mask.weight(d - radius);
-        if w == 0. {
-            continue;
-        }
-        *p = pivot
-            + DQuat::IDENTITY.slerp(rotation, w) * (DVec3::ONE.lerp(scale, w) * (*p - pivot))
-            + w * translation;
+    for (i, w) in influence(MoveSurface::Scene(m), &seeds, mask, radius, edge_scale)? {
+        let p = &mut pts[i as usize];
+        *p = proportional_point(*p, translation, rotation, scale, pivot, w);
     }
     deformed(m, pts)
 }
@@ -498,6 +495,17 @@ pub fn weld_vertices(
     boundary_only: bool,
     preserve_seams: bool,
 ) -> Result<(PolyMesh, WeldStats)> {
+    let (out, stats, _) = weld_compatible(m, distance, boundary_only, preserve_seams, |_, _| true)?;
+    Ok((out, stats))
+}
+
+pub(crate) fn weld_compatible(
+    m: &PolyMesh,
+    distance: f64,
+    boundary_only: bool,
+    preserve_seams: bool,
+    compatible: impl Fn(u32, u32) -> bool,
+) -> Result<(PolyMesh, WeldStats, Vec<u32>)> {
     let adj = m.adjacency()?;
     let boundary: VertexSet = adj
         .incidence
@@ -531,11 +539,14 @@ pub fn weld_vertices(
         &m.vertices,
         distance,
         |i| (!boundary_only || boundary.contains(&i)) && !protect.contains(&i),
-        |a, b| !preserve_seams || attributes[a as usize] == attributes[b as usize],
+        |a, b| {
+            compatible(a, b)
+                && (!preserve_seams || attributes[a as usize] == attributes[b as usize])
+        },
     )?;
     stats.preserved_seams = if preserve_seams { m.uv_seams.len() } else { 0 };
     if stats.merged_vertices == 0 {
-        return Ok((m.clone(), stats));
+        return Ok((m.clone(), stats, ids));
     }
     editable(m)?;
     let mut out = PolyMesh {
@@ -548,6 +559,15 @@ pub fn weld_vertices(
             out.vertices.push(m.vertices[i]);
         } else {
             ids[i] = ids[ids[i] as usize];
+        }
+    }
+    for &(a, b) in &m.loose_edges {
+        if a >= b || b as usize >= ids.len() {
+            return Err(Invalid("invalid loose edge"));
+        }
+        let e = edge_key(ids[a as usize], ids[b as usize]);
+        if e.0 != e.1 {
+            out.loose_edges.insert(e);
         }
     }
     for f in &m.faces {
@@ -579,6 +599,11 @@ pub fn weld_vertices(
         if normal(&out.vertices, &g.vertices).is_err() {
             stats.removed_faces += 1;
             continue;
+        }
+        if !out.loose_edges.is_empty() {
+            for e in polykeel_mesh::loop_edges(&g.vertices) {
+                out.loose_edges.remove(&e);
+            }
         }
         out.faces.push(g);
     }
@@ -618,5 +643,259 @@ pub fn weld_vertices(
     {
         return Err(error(Code::NonManifold, "invalid weld fan"));
     }
-    Ok((out, stats))
+    Ok((out, stats, ids))
+}
+
+fn proportional_point(
+    p: DVec3,
+    translation: DVec3,
+    rotation: DQuat,
+    scale: DVec3,
+    pivot: DVec3,
+    w: f64,
+) -> DVec3 {
+    pivot
+        + DQuat::IDENTITY.slerp(rotation, w) * (DVec3::ONE.lerp(scale, w) * (p - pivot))
+        + w * translation
+}
+
+/// Use resident component labels and journal only affected positions. A regular grid
+/// bounds the nearest-seed search to cells that can contribute to the falloff.
+pub fn soft_move_indexed(
+    m: &mut polykeel_mesh::EditableMesh<'_>,
+    seeds: &VertexSet,
+    translation: DVec3,
+    rotation: DQuat,
+    scale: DVec3,
+    pivot: DVec3,
+    mask: &SpatialFalloffMask,
+) -> Result<()> {
+    let MaskShape::Sphere { radius, .. } = mask.shape else {
+        return Err(Invalid("soft_move needs a radius"));
+    };
+    let span = radius + mask.falloff;
+    if radius <= 0.
+        || mask.falloff < 0.
+        || !(0.0..=1.).contains(&mask.strength)
+        || seeds.is_empty()
+        || !span.is_finite()
+        || !mask.preserve.is_empty()
+        || mask.invert
+        || !rotation.is_normalized()
+        || !pivot.is_finite()
+        || !translation.is_finite()
+        || !scale.is_finite()
+        || scale.min_element() <= 0.
+    {
+        return Err(Invalid("invalid indexed soft_move"));
+    }
+    let mut moves = Vec::new();
+    for (i, w) in influence(MoveSurface::Indexed(m), seeds, mask, radius, DVec3::ONE)? {
+        let p = m.point(i).unwrap();
+        let position = proportional_point(p, translation, rotation, scale, pivot, w);
+        if position != p {
+            moves.push(MeshEdit::MoveVertex {
+                vertex: i,
+                position,
+            });
+        }
+    }
+    if moves.is_empty() {
+        return Ok(());
+    }
+    crate::apply_local_edits(m, &moves)
+}
+
+// A one-off scene already owns its vertex array. Avoid rebuilding a resident
+// mesh, copying face data or constructing an extra spatial index for it.
+#[derive(Clone, Copy)]
+enum MoveSurface<'a> {
+    Scene(&'a PolyMesh),
+    Indexed(&'a polykeel_mesh::EditableMesh<'a>),
+}
+impl MoveSurface<'_> {
+    fn point(self, i: u32) -> Option<DVec3> {
+        match self {
+            Self::Scene(m) => m.vertices.get(i as usize).copied(),
+            Self::Indexed(m) => m.point(i),
+        }
+    }
+}
+
+/// Multi-source Dijkstra. Only adjacent corners form edges, never polygon diagonals.
+/// Nonnegative finite distances have the same order as their IEEE-754 bit patterns.
+fn edge_distances(
+    m: MoveSurface<'_>,
+    seeds: &VertexSet,
+    locked: &VertexSet,
+    limit: f64,
+    scale: DVec3,
+) -> Result<Vec<(u32, f64)>> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let graph = match m {
+        MoveSurface::Scene(poly) => neighbors(poly)?,
+        MoveSurface::Indexed(_) => Vec::new(),
+    };
+    let mut best = HashMap::new();
+    let mut heap = BinaryHeap::new();
+    for &i in seeds {
+        m.point(i).ok_or(Invalid("unknown geodesic seed"))?;
+        if !locked.contains(&i) {
+            best.insert(i, 0.);
+            heap.push(Reverse((0u64, i)));
+        }
+    }
+    let mut reached = vec![];
+    while let Some(Reverse((bits, i))) = heap.pop() {
+        let distance = f64::from_bits(bits);
+        if best[&i] != distance {
+            continue;
+        }
+        reached.push((i, distance));
+        let point = m.point(i).unwrap();
+        let mut visit = |j: u32| {
+            if locked.contains(&j) || best.get(&j).is_some_and(|&d| d <= distance) {
+                return;
+            }
+            let next = distance + ((point - m.point(j).unwrap()) * scale).length();
+            if next <= limit && best.get(&j).is_none_or(|&d| next < d) {
+                best.insert(j, next);
+                heap.push(Reverse((next.to_bits(), j)));
+            }
+        };
+        let MoveSurface::Indexed(m) = m else {
+            for &j in &graph[i as usize] {
+                visit(j);
+            }
+            continue;
+        };
+        for &f in m.incident_faces(i) {
+            let vs = m.face_vertices(f).ok_or(Invalid("missing incident face"))?;
+            let k = vs
+                .iter()
+                .position(|&j| j == i)
+                .ok_or(Invalid("invalid incidence"))?;
+            visit(vs[(k + 1) % vs.len()]);
+            visit(vs[(k + vs.len() - 1) % vs.len()]);
+        }
+        for &j in m.loose_edges().neighbors(i) {
+            visit(j);
+        }
+    }
+    Ok(reached)
+}
+fn influence(
+    m: MoveSurface<'_>,
+    seeds: &VertexSet,
+    mask: &SpatialFalloffMask,
+    radius: f64,
+    edge_scale: DVec3,
+) -> Result<Vec<(u32, f64)>> {
+    let span = radius + mask.falloff;
+    if !span.is_finite() {
+        return Err(Invalid("invalid influence range"));
+    }
+    if mask.distance == DistanceMode::Geodesic {
+        if mask.invert {
+            return Err(Invalid("cannot invert a bounded edge search"));
+        }
+        return Ok(edge_distances(m, seeds, &mask.preserve, span, edge_scale)?
+            .into_iter()
+            .filter_map(|(i, d)| {
+                let w = mask.weight(d - radius);
+                (w > 0.).then_some((i, w))
+            })
+            .collect());
+    }
+    let span = span.max(f64::MIN_POSITIVE);
+    let cell = |p: DVec3| (p / span).floor().as_i64vec3().to_array();
+    let roots = match m {
+        MoveSurface::Scene(poly) if mask.distance == DistanceMode::Connected => {
+            components(poly, &mask.preserve)?
+        }
+        MoveSurface::Scene(poly) => {
+            poly.adjacency()?;
+            Vec::new()
+        }
+        MoveSurface::Indexed(_) => Vec::new(),
+    };
+    let root = |i| match m {
+        _ if mask.distance != DistanceMode::Connected => Ok(0),
+        MoveSurface::Scene(_) => Ok(roots[i as usize] as u32),
+        MoveSurface::Indexed(m) => m.island(i),
+    };
+    let mut grid = HashMap::<_, Vec<DVec3>>::new();
+    let mut min = DVec3::splat(f64::INFINITY);
+    let mut max = -min;
+    for &i in seeds {
+        let p = m.point(i).ok_or(Invalid("unknown soft_move seed"))?;
+        if mask.preserve.contains(&i) {
+            continue;
+        }
+        min = min.min(p);
+        max = max.max(p);
+        grid.entry((root(i)?, cell(p))).or_default().push(p);
+    }
+    // Use the resident tree, including moved and newly added vertices.
+    // For broad edits avoid allocating another mesh-sized index list.
+    if grid.is_empty() {
+        return Ok(vec![]);
+    }
+    let bounds = polykeel_core::Aabb3 {
+        min: min - DVec3::splat(span),
+        max: max + DVec3::splat(span),
+    };
+    let ids: Box<dyn Iterator<Item = u32> + '_> = match m {
+        MoveSurface::Scene(poly) => Box::new(0..poly.vertices.len() as u32),
+        MoveSurface::Indexed(m) => match m.candidates(bounds, true, 65536) {
+            Some(v) => Box::new(v.into_iter()),
+            None => Box::new(m.vertex_ids()),
+        },
+    };
+    let seeded: BTreeSet<_> = if mask.invert {
+        grid.keys().map(|k| k.0).collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut moves = Vec::new();
+    for i in ids {
+        if mask.preserve.contains(&i) {
+            continue;
+        }
+        let p = m.point(i).unwrap();
+        if !mask.invert && (!p.cmpge(bounds.min).all() || !p.cmple(bounds.max).all()) {
+            continue;
+        }
+        let [x, y, z] = cell(p);
+        let island = root(i)?;
+        if mask.invert && !seeded.contains(&island) {
+            continue;
+        }
+        let mut d2 = if seeds.contains(&i) {
+            0.
+        } else {
+            f64::INFINITY
+        };
+        if d2 > 0. {
+            'search: for a in x.saturating_sub(1)..=x.saturating_add(1) {
+                for b in y.saturating_sub(1)..=y.saturating_add(1) {
+                    for c in z.saturating_sub(1)..=z.saturating_add(1) {
+                        if let Some(points) = grid.get(&(island, [a, b, c])) {
+                            for &q in points {
+                                d2 = d2.min(p.distance_squared(q));
+                                if d2 <= radius * radius {
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let w = mask.weight(d2.sqrt() - radius);
+        if w > 0. {
+            moves.push((i, w));
+        }
+    }
+    Ok(moves)
 }

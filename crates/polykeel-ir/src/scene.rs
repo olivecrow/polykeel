@@ -1,4 +1,4 @@
-//! Scene declarations. Only part geometry and explicit node inputs create mesh dependencies.
+//! Scene declarations. Geometry, node inputs and projection targets form a dependency graph.
 use crate::{Extensions, selector::*, wire};
 use polykeel_core::*;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,8 @@ choices! {
     FairMethod { Taubin, Laplacian }
     BlendMode { SmoothUnion, SmoothDifference }
     WeldScope { Boundary, Selected, Part }
+    KeepSide { Positive, Negative }
+    CoplanarPolicy { Keep, Discard }
     UvMethod { Planar, Box, Cylindrical, Spherical, WorldTiled }
     UvOutput { Authored, Preview }
 }
@@ -150,6 +152,17 @@ pub struct ResourceDef {
     pub hash: Option<ContentHash>,
     #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     pub extensions: Extensions,
+}
+
+impl ResourceDef {
+    pub fn prefab(name: &str) -> Self {
+        Self {
+            kind: ResourceKind::Scene,
+            uri: format!("{name}.json"),
+            hash: None,
+            extensions: Default::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -345,9 +358,29 @@ pub struct InstanceDef {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PrefabOverride {
+    /// Relative placement path, scoped to the source scene.
+    pub target: String,
+    pub field: String,
+    pub value: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_hash: Option<ContentHash>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SceneReferenceDef {
-    #[serde(deserialize_with = "wire::id")]
+    #[serde(
+        default,
+        deserialize_with = "wire::id",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub resource: String,
+    /// Unpacked groups retain a local coordinate frame and editable scene.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<Box<SceneDocument>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<PrefabOverride>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail_tier: Option<DetailTier>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1096,6 +1129,8 @@ pub enum NodeOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         closed_v: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        preserve_samples: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         caps: Option<Caps>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tags_by_role: Option<RoleTags>,
@@ -1527,6 +1562,44 @@ pub enum MeshEdit {
     },
     DeleteVertex {
         target: EditTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cascade: Option<bool>,
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
+    AddEdge {
+        vertices: [u32; 2],
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
+    DeleteEdge {
+        target: EditTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cascade: Option<bool>,
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
+    HeightStamp {
+        target: EditTarget,
+        png_hex: String,
+        center: DVec3,
+        direction: DVec3,
+        up: DVec3,
+        size: DVec2,
+        height: f64,
+        #[serde(default, deserialize_with = "wire::unit")]
+        falloff: f64,
+        #[serde(default, deserialize_with = "wire::unit")]
+        midlevel: f64,
+        #[serde(default, skip_serializing_if = "Extensions::is_empty")]
+        extensions: Extensions,
+    },
+    SubdivideSelected {
+        target: EditTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        smooth: Option<bool>,
+        #[serde(deserialize_with = "wire::count")]
+        levels: u32,
         #[serde(default, skip_serializing_if = "Extensions::is_empty")]
         extensions: Extensions,
     },
@@ -1659,6 +1732,10 @@ macro_rules! modifiers {
             pub fn enabled(&self) -> bool {
                 match self { $(Self::$kind { enabled, .. } => *enabled),* }
             }
+            pub(crate) fn has_modulation(&self) -> bool {
+                match self { $(Self::$kind { mask,binding,preserve,strength,.. } =>
+                    mask.is_some() || binding.is_some() || preserve.is_some() || strength.is_some()),* }
+            }
             pub fn selector(&self) -> Option<&SelectorAst> {
                 match self { $(Self::$kind { selector, .. } => selector.as_deref()),* }
             }
@@ -1714,6 +1791,100 @@ modifiers! {
         mode: BlendMode,
         #[serde(deserialize_with = "wire::positive")]
         k: f64,
+    }
+    Bend {
+        axis: Axis,
+        pivot: DVec3,
+        interval: [f64; 2],
+        toward: Axis,
+        angle_deg: f64,
+    }
+    Taper {
+        axis: Axis,
+        pivot: DVec3,
+        interval: [f64; 2],
+        #[serde(deserialize_with = "wire::positive")]
+        end_scale: f64,
+    }
+    Twist {
+        axis: Axis,
+        pivot: DVec3,
+        interval: [f64; 2],
+        angle_deg: f64,
+    }
+    CurveDeform {
+        path: CurvePath,
+        axis: Axis,
+        source: [f64; 2],
+        #[serde(default, deserialize_with = "wire::opt_positive", skip_serializing_if = "Option::is_none")]
+        tolerance: Option<f64>,
+    }
+    ProjectVertices {
+        #[serde(deserialize_with = "wire::nonempty_set")]
+        target_parts: Vec<PartId>,
+        #[serde(deserialize_with = "wire::direction")]
+        direction: DVec3,
+        #[serde(deserialize_with = "wire::positive")]
+        max_distance: f64,
+        #[serde(default)]
+        normal_offset: f64,
+        #[serde(default)]
+        keep_on_miss: bool,
+    }
+    TransferSurface {
+        source_part: PartId,
+        #[serde(deserialize_with = "wire::positive")]
+        max_distance: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        normals: Option<bool>,
+        #[serde(default, deserialize_with = "wire::names", skip_serializing_if = "Vec::is_empty")]
+        uv_channels: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        materials: Option<bool>,
+    }
+    Cleanup {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        repair: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        weld: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dissolve: Option<bool>,
+    }
+    LoopCut {
+        edge: [u32;2],
+        #[serde(default, deserialize_with = "wire::opt_fraction", skip_serializing_if = "Option::is_none")]
+        t: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allow_boundary: Option<bool>,
+    }
+    BridgeLoops {
+        #[serde(deserialize_with = "wire::min_items::<_, _, 3>")]
+        first: Vec<u32>,
+        #[serde(deserialize_with = "wire::min_items::<_, _, 3>")]
+        second: Vec<u32>,
+        #[serde(default)]
+        offset: u32,
+        #[serde(default)]
+        reverse: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialSlotId>,
+        #[serde(default, deserialize_with = "wire::opt_text", skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+    }
+    Bisect {
+        space: Space,
+        point: DVec3,
+        #[serde(deserialize_with = "wire::direction")]
+        normal: DVec3,
+        keep: KeepSide,
+        #[serde(default)]
+        cap: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cap_material: Option<MaterialSlotId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        coplanar: Option<CoplanarPolicy>,
+        #[serde(default, deserialize_with = "wire::opt_text", skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
     }
     MeshEdit {
         #[serde(deserialize_with = "wire::min_items::<_, _, 1>")]
@@ -1783,6 +1954,8 @@ modifiers! {
         #[serde(skip_serializing_if = "Option::is_none")]
         space: Option<Space>,
         output: UvOutput,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        check_instance_phase: Option<bool>,
     }
     UvTransform {
         #[serde(deserialize_with = "wire::id")]
@@ -1799,5 +1972,72 @@ modifiers! {
         flip_v: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pivot: Option<DVec2>,
+    }
+}
+
+impl ModifierDef {
+    /// Old documents can still be decoded for snapshot export. No patch can add these.
+    pub fn legacy_surface(&self) -> bool {
+        matches!(
+            self,
+            Self::UvSeam { .. } | Self::UvProject { .. } | Self::UvTransform { .. }
+        ) || matches!(self, Self::TransferSurface {uv_channels,..} if !uv_channels.is_empty())
+    }
+}
+
+impl SceneDocument {
+    pub fn require_modeling_scope(&self) -> Result<(), PolykeelError> {
+        if self.parts.values().any(|p| {
+            p.modifiers
+                .iter()
+                .chain(
+                    p.variants
+                        .values()
+                        .flat_map(|v| v.modifiers.iter().flatten()),
+                )
+                .any(ModifierDef::legacy_surface)
+        }) || self.materials.values().any(|m| {
+            m.metallic.is_some()
+                || m.roughness.is_some()
+                || m.emissive.is_some()
+                || m.textures.keys().any(|slot| *slot != TextureSlot::Albedo)
+        }) {
+            return Err(crate::invalid(
+                "Legacy UV recipe (including uv_seam) or PBR factors. Use compile with params.legacy_snapshot=true to archive a GLB. Use external UV attachments and slot colors for new work.",
+            ));
+        }
+        for m in self.materials.values() {
+            if m.vertex_tint.is_some() {
+                return Err(crate::invalid(
+                    "vertex_tint is unsupported. Keep existing colors or use legacy_snapshot",
+                ));
+            }
+            if m.preview_tile_size.is_some() && m.preview_projection.is_none() {
+                return Err(crate::invalid(
+                    "preview_tile_size requires preview_projection",
+                ));
+            }
+            for binding in m.textures.values() {
+                binding.require_albedo()?;
+            }
+        }
+        for child in self.references.values().filter_map(|r| r.local.as_deref()) {
+            child.require_modeling_scope()?;
+        }
+        Ok(())
+    }
+}
+
+impl TextureBinding {
+    pub(crate) fn require_albedo(&self) -> Result<(), PolykeelError> {
+        if self.normal_convention.is_some()
+            || self.channel_select.is_some()
+            || self.color_space == Some(ColorSpace::Linear)
+        {
+            return Err(crate::invalid(
+                "albedo uses sRGB. Linear color_space, normal_convention and channel_select are unsupported. Use legacy_snapshot for older scenes",
+            ));
+        }
+        Ok(())
     }
 }

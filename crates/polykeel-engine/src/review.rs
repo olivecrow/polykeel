@@ -39,6 +39,7 @@ impl Session {
                     if images.iter().any(|x| image_id(x) == image_id(&image)) {
                         return Err(invalid("duplicate reference image"));
                     }
+                    supported(&image)?;
                     images.push(*image);
                 }
                 RemoveReferenceImage { id, .. } => {
@@ -59,6 +60,7 @@ impl Session {
                         data[k] = v.clone();
                     }
                     *image = serde_json::from_value(data).map_err(invalid)?;
+                    supported(image)?;
                 }
                 AlignCamera {
                     camera,
@@ -108,4 +110,60 @@ impl Session {
             .insert(req.operation_id, (hash, result.clone()));
         Ok(result)
     }
+}
+
+// Check the merged state before publication, including dry-run and update patches.
+fn supported(image: &ReferenceImage) -> Result<()> {
+    match image {
+        ReferenceImage::WorldPlane {
+            preserve_aspect,
+            flip_x,
+            flip_y,
+            double_sided,
+            align_anchor,
+            align_part,
+            ..
+        } => {
+            if preserve_aspect.is_some()
+                || flip_x.is_some()
+                || flip_y.is_some()
+                || double_sided.is_some()
+            {
+                return Err(invalid(
+                    "world_plane does not support preserve_aspect, flip_x, flip_y or double_sided. Omit height for the image aspect ratio",
+                ));
+            }
+            if align_anchor.is_some() && align_part.is_none() {
+                return Err(invalid("align_anchor requires align_part"));
+            }
+        }
+        ReferenceImage::CameraOverlay {
+            offset_px,
+            scale,
+            rotation_deg,
+            principal_point,
+            crop,
+            projection,
+            fov_deg,
+            ortho_height,
+            ..
+        } => {
+            if offset_px.is_some()
+                || scale.is_some()
+                || rotation_deg.is_some()
+                || principal_point.is_some()
+                || crop.is_some()
+            {
+                return Err(invalid(
+                    "camera_overlay does not support offset_px, scale, rotation_deg, principal_point or crop. Use fit or prepare the input image",
+                ));
+            }
+            if (*projection == Projection::Orthographic && fov_deg.is_some())
+                || (*projection == Projection::Perspective && ortho_height.is_some())
+            {
+                return Err(invalid("reference lens field does not match projection"));
+            }
+        }
+    }
+    Ok(())
 }

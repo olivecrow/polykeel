@@ -68,7 +68,14 @@ fn diagnostic_schema_round_trip() {
     let schema: Value =
         serde_json::from_str(include_str!("../../../schemas/v1/diagnostic.schema.json")).unwrap();
     let codes = schema["$defs"]["Code"]["enum"].as_array().unwrap();
-    assert_eq!(codes.len(), 35);
+    let patch: Value =
+        serde_json::from_str(include_str!("../../../schemas/v1/patch.schema.json")).unwrap();
+    assert_eq!(patch["$defs"]["Code"], schema["$defs"]["Code"]);
+    assert_eq!(codes.len(), 36);
+    assert!(codes.contains(&json!("PROVENANCE_INCOMPLETE")));
+    assert!(codes.contains(&json!("SELECTOR_GUARD_FAILED")));
+    let unique: std::collections::BTreeSet<_> = codes.iter().map(Value::as_str).collect();
+    assert_eq!(unique.len(), codes.len());
     for code in codes {
         let parsed: DiagnosticCode = from_value(code.clone()).unwrap();
         assert_eq!(to_value(parsed).unwrap(), *code);

@@ -17,6 +17,15 @@ pub(crate) fn mix(a: &CornerAttr, b: &CornerAttr, t: f64) -> CornerAttr {
 fn decay(s: f64) -> f64 {
     if s >= 10. { s } else { (s - 1.).max(0.) }
 }
+
+/// Face-varying values must never be averaged across a seam.
+pub(crate) fn center_corner(corners: &[CornerAttr]) -> CornerAttr {
+    let mut result = corners.first().cloned().unwrap_or_default();
+    for (i, c) in corners.iter().enumerate().skip(1) {
+        result = mix(&result, c, 1. / (i + 1) as f64);
+    }
+    result
+}
 /// Use one shared edge point per parent edge, even across a zero-weight
 /// selection boundary. None selects the full smooth stencil.
 pub fn subdivide_catmull_clark(
@@ -51,19 +60,31 @@ pub fn subdivide_catmull_clark(
     for _ in 0..levels {
         let adj = input.adjacency()?;
         budget(adj.half_edges.len(), 1)?;
-        if input
-            .edge_creases
-            .iter()
-            .any(|(e, &s)| s.is_nan() || s < 0. || !adj.incidence.contains_key(e))
-        {
+        if input.edge_creases.iter().any(|(e, &s)| {
+            s.is_nan()
+                || s < 0.
+                || (!adj.incidence.contains_key(e) && !input.loose_edges.contains(e))
+        }) {
             return Err(Invalid("invalid crease"));
         }
         let old = &input.vertices;
         let mut result = PolyMesh {
             vertices: old.clone(),
             anchors: m.anchors.clone(),
+            loose_edges: input.loose_edges.clone(),
             ..Default::default()
         };
+        for &key in &input.loose_edges {
+            if input.hard_edges.contains(&key) {
+                result.hard_edges.insert(key);
+            }
+            if input.uv_seams.contains(&key) {
+                result.uv_seams.insert(key);
+            }
+            if let Some(&value) = input.edge_creases.get(&key) {
+                result.edge_creases.insert(key, value);
+            }
+        }
         let mut face_sum = vec![DVec3::ZERO; old.len()];
         let mut midpoint_sum = face_sum.clone();
         let mut degree = vec![0; old.len()];
@@ -155,10 +176,7 @@ pub fn subdivide_catmull_clark(
         for (fi, f) in input.faces.iter().enumerate() {
             let center = (old.len() + fi) as u32;
             let n = f.vertices.len();
-            let mut attr = f.corners.first().cloned().unwrap_or_default();
-            for (i, c) in f.corners.iter().enumerate().skip(1) {
-                attr = mix(&attr, c, 1. / (i + 1) as f64);
-            }
+            let attr = center_corner(&f.corners);
             for i in 0..n {
                 let (prev, next) = ((i + n - 1) % n, (i + 1) % n);
                 let a = f.vertices[i];

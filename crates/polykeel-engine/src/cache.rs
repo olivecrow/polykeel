@@ -1,8 +1,60 @@
 use super::*;
 use polykeel_field::SdfNode;
 
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct ProjectionCounts {
+    pub projected: usize,
+    pub kept_on_miss: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EditEffect {
+    TransferSurface {
+        corners: usize,
+        faces: usize,
+        max_hit_distance: f64,
+    },
+    Cleanup {
+        welded_vertices: usize,
+        dissolved_edges: usize,
+        removed_faces: usize,
+        removed_unused: usize,
+    },
+    LoopCut {
+        closed: bool,
+        split_faces: usize,
+        added_vertices: usize,
+    },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EditReport {
+    pub part: PartId,
+    pub modifier: ModifierId,
+    #[serde(flatten)]
+    pub effect: EditEffect,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StageReport {
+    Projection(ProjectionCounts),
+    Edit(EditEffect),
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedStage {
+    pub mesh: Arc<k::Generated>,
+    pub report: Option<StageReport>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct EvalSummary {
+    /// Counts cover the evaluated stacks, including cached prefixes, once per source part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection: Option<ProjectionCounts>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<EditReport>,
     pub recomputed_nodes: Vec<NodeId>,
     pub cached_nodes: Vec<NodeId>,
     pub recomputed_parts: Vec<PartId>,
@@ -23,6 +75,7 @@ pub struct EvaluatedPart {
     pub node: NodeId,
     pub control: Arc<k::Generated>,
     pub evaluated: Arc<k::Generated>,
+    pub(crate) selection_mesh: Arc<polykeel_mesh::EditableMesh<'static>>,
     pub control_surface: Arc<TriMesh>,
     pub mesh: Arc<TriMesh>,
     pub geometry_hash: ContentHash,
@@ -66,14 +119,16 @@ pub(crate) enum Output {
 pub(crate) struct CachedNode {
     pub hash: ContentHash,
     pub output: Arc<Output>,
+    pub imported_materials: BTreeMap<MaterialSlotId, MaterialDef>,
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct Cache {
     pub nodes: BTreeMap<NodeId, CachedNode>,
     pub parts: BTreeMap<PartId, (ContentHash, EvaluatedPart)>,
-    pub stages: BTreeMap<ContentHash, Arc<k::Generated>>,
+    pub stages: BTreeMap<ContentHash, CachedStage>,
     pub refs: BTreeMap<ContentHash, (Arc<SceneDocument>, Arc<Cache>)>,
+    pub ref_origins: BTreeMap<ContentHash, ContentHash>,
 }
 impl Cache {
     pub fn output(&self, id: &NodeId) -> Result<&Output> {

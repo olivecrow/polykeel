@@ -14,7 +14,7 @@ use std::{
     name = "polykeel",
     version,
     about = "Headless scene modeling and validation",
-    after_help = "JSON jobs\n  polykeel describe --json\n  polykeel describe <op> --schema --json\n  polykeel <op> --request job.json|- --json",
+    after_help = "JSON jobs\n  polykeel describe --json\n  polykeel describe --features --json\n  polykeel describe --feature <name> --json\n  polykeel describe <op> --schema --json\n  polykeel <op> --request job.json|- --json",
     disable_help_subcommand = true
 )]
 struct Cli {
@@ -77,18 +77,14 @@ enum Command {
     Serve {
         #[arg(long, required = true)]
         stdio: bool,
-        #[command(flatten)]
-        options: Server,
+        /// One in-flight request. Use the default mode for concurrent cancellation.
+        #[arg(long)]
+        sequential: bool,
+        #[arg(long, default_value_t = 120)]
+        idle_timeout_secs: u64,
+        #[arg(long, default_value = "artifacts")]
+        artifact_dir: PathBuf,
     },
-    Mcp(Server),
-}
-
-#[derive(Args)]
-struct Server {
-    #[arg(long, default_value_t = 120)]
-    idle_timeout_secs: u64,
-    #[arg(long, default_value = "artifacts")]
-    artifact_dir: PathBuf,
 }
 
 #[derive(Args)]
@@ -96,6 +92,9 @@ struct Capture {
     scene: PathBuf,
     target: String,
     direction: String,
+    /// Aim at [x,y,z] in the requested space. The subject selection is unchanged.
+    #[arg(long)]
+    look_at: Option<String>,
     #[arg(long, default_value = "quick384")]
     preset: String,
     #[arg(long,value_parser=parse_size)]
@@ -118,6 +117,14 @@ struct Capture {
     projection: String,
     #[arg(long)]
     fov: Option<f64>,
+    #[arg(long)]
+    ortho_height: Option<f64>,
+    #[arg(long)]
+    padding: Option<f64>,
+    #[arg(long)]
+    context_rings: Option<u32>,
+    #[arg(long)]
+    space: Option<String>,
     #[arg(long, default_value = "artifacts")]
     out_dir: PathBuf,
 }
@@ -146,16 +153,31 @@ impl Capture {
         let mut v = json!({"target":self.target,"direction":self.direction,"preset":self.preset,
             "size":self.size,"style":self.style,"mode":self.mode,"isolate":self.isolate,
             "hide":self.hide,"wire_color":self.wire_color,"wire_width":self.wire_width,
+            "ortho_height":self.ortho_height,"padding":self.padding,"context_rings":self.context_rings,"space":self.space,
             "distance":self.distance,"fov_deg":self.fov});
-        for f in [self.distance, self.wire_width, self.fov]
-            .into_iter()
-            .flatten()
+        for f in [
+            self.distance,
+            self.wire_width,
+            self.fov,
+            self.ortho_height,
+            self.padding,
+        ]
+        .into_iter()
+        .flatten()
         {
             if !f.is_finite() {
                 return Err(Error::params("expected finite value"));
             }
         }
         v.as_object_mut().unwrap().retain(|_, x| !x.is_null());
+        if let Some(point) = &self.look_at {
+            v["look_at"] = serde_json::from_str::<[f64; 3]>(point)
+                .map(|p| json!(p))
+                .map_err(|_| Error::params("look_at requires [x,y,z]"))?;
+        }
+        if self.direction.starts_with('[') {
+            v["direction"] = serde_json::from_str(&self.direction)?;
+        }
         if self.target.contains(',') {
             v["target"] = json!(self.target.split(',').collect::<Vec<_>>());
         }
@@ -229,6 +251,11 @@ fn one_shot(s: &mut Session, cmd: Command) -> Result<Value> {
                 && !dry_run
                 && result["applied"] == true
             {
+                if s.has_source_edits() {
+                    return Err(Error::params(
+                        "A multi-file patch needs patch --request with a fresh output_dir",
+                    ));
+                }
                 let data = if result.get("new_review_revision").is_some() {
                     serde_json::to_vec_pretty(&s.review_state())?
                 } else {
@@ -270,10 +297,16 @@ pub fn run() -> Result<ExitCode> {
         }
         Err(e) => return Err(Error::params(e)),
     };
-    let mcp = matches!(cli.command, Command::Mcp(_));
     match cli.command {
-        Command::Serve { options, .. } | Command::Mcp(options) => {
-            lifecycle::run(mcp, options.idle_timeout_secs, options.artifact_dir)?;
+        Command::Serve {
+            idle_timeout_secs,
+            artifact_dir,
+            sequential,
+            ..
+        } => {
+            let sequential = sequential
+                || std::env::var_os("POLYKEEL_STDIO_SEQUENTIAL").is_some_and(|v| v == "1");
+            lifecycle::run(idle_timeout_secs, artifact_dir, sequential)?;
             Ok(ExitCode::SUCCESS)
         }
         cmd => {

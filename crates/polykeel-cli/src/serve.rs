@@ -1,4 +1,4 @@
-//! Session operations shared by the CLI, Raw v1 and MCP.
+//! Session operations shared by one-shot commands and the stdio protocol.
 use crate::{Error, Result};
 use polykeel_core::{DiagnosticCode, PolykeelError, Revision};
 use polykeel_engine::{CompileRequest, Session};
@@ -10,14 +10,31 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-pub const METHODS: [&str; 11] = [
-    "describe", "load", "build", "query", "patch", "check", "inspect", "compile", "status",
-    "cancel", "close",
+pub const METHODS: [&str; 13] = [
+    "describe",
+    "load",
+    "build",
+    "query",
+    "patch",
+    "check",
+    "inspect",
+    "compile",
+    "status",
+    "cancel",
+    "close",
+    "sample_path",
+    "scatter_surface",
 ];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Load {
+    #[serde(default)]
+    legacy_snapshot: bool,
+    asset: Option<polykeel_engine::asset::Input>,
+    preview: Option<polykeel_engine::asset::Preview>,
+    out_dir: Option<PathBuf>,
+    mesh: Option<polykeel_engine::IndexedInput>,
     path: Option<PathBuf>,
     inline: Option<Value>,
     base_dir: Option<PathBuf>,
@@ -101,8 +118,10 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
     if !p.is_object() {
         return Err(Error::params("expected an object"));
     }
-    if matches!(method, "build" | "check" | "inspect" | "compile")
-        && take::<Revision>(&mut p, "revision")?.is_some_and(|v| v != session.revision())
+    if matches!(
+        method,
+        "build" | "check" | "inspect" | "compile" | "scatter_surface"
+    ) && take::<Revision>(&mut p, "revision")?.is_some_and(|v| v != session.revision())
     {
         return Err(conflict("stale scene revision"));
     }
@@ -111,28 +130,78 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             negotiate(&p, false)?;
             let mut result = json!(session.describe());
             result["protocol_version"] = json!(1);
+            result["sdk_revision"] = json!(crate::tool::SDK_REVISION);
+            result["tool"] = json!(crate::tool::NAME);
             result["macros"] = json!({
                 "box":"part size","move_to":"part translation","finish":"part width [segments=2]",
                 "bevel":"part width [segments=1]","round":"part width [segments=4]",
                 "sub":"part preview [final=preview]","soft_move":"target translation radius",
-                "weld":"part distance [scope=boundary]","texture":"material slot binding",
-                "uv_project":"part options | part channel method [tile_size=1]",
-                "uv_transform":"part channel options","toggle":"part modifier enabled",
+                "weld":"part distance [scope=boundary]","texture":"material albedo binding",
+                "toggle":"part modifier enabled",
                 "freeze":"part through checkpoint_id [profile=final]"
             });
             result
         }
         "load" => {
             let Load {
+                legacy_snapshot,
+                asset,
+                preview,
+                out_dir,
+                mesh,
                 path,
                 inline,
                 base_dir,
                 replace,
                 base_revision,
             } = serde_json::from_value(p)?;
+            if legacy_snapshot && path.is_none() {
+                return Err(Error::params("legacy_snapshot requires path"));
+            }
+            if (preview.is_some() || out_dir.is_some())
+                && (asset.is_none() || preview.is_none() || out_dir.is_none())
+            {
+                return Err(Error::params(
+                    "load preview requires asset, preview and out_dir",
+                ));
+            }
+            if let Some(asset) = asset {
+                if mesh.is_some() || path.is_some() || inline.is_some() || base_dir.is_some() {
+                    return Err(Error::params("asset must be the only source"));
+                }
+                if let (Some(preview), Some(out)) = (preview, out_dir) {
+                    let base = std::env::current_dir().map_err(|e| Error::params(e.to_string()))?;
+                    let (loaded, captures) = session.inspect_source(
+                        asset,
+                        replace,
+                        base_revision,
+                        preview,
+                        &base,
+                        &out,
+                    )?;
+                    let mut response = json!(loaded);
+                    response["captures"] = json!(captures);
+                    return Ok(response);
+                }
+                return Ok(json!(session.load_asset(asset, replace, base_revision)?));
+            }
+            if let Some(input) = mesh {
+                if path.is_some() || inline.is_some() || base_dir.is_some() {
+                    return Err(Error::params("mesh cannot be combined with a scene source"));
+                }
+                return Ok(json!(session.load_indexed(
+                    input,
+                    replace,
+                    base_revision
+                )?));
+            }
             let loaded = match (path, inline) {
                 (Some(path), None) if base_dir.is_none() => {
-                    session.load_path(&path, replace, base_revision)?
+                    if legacy_snapshot {
+                        session.load_legacy_path(&path, replace, base_revision)?
+                    } else {
+                        session.load_path(&path, replace, base_revision)?
+                    }
                 }
                 (None, Some(doc)) => {
                     let doc =
@@ -153,9 +222,54 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             result["revision"] = json!(session.revision());
             result
         }
+        "query" if session.has_asset() => {
+            if take::<String>(&mut p, "kind")?.as_deref() != Some("asset_faces") {
+                return Err(Error::params(
+                    "use query(kind=asset_faces,faces=[...]) for an asset",
+                ));
+            }
+            let ids = take::<Vec<usize>>(&mut p, "faces")?
+                .ok_or_else(|| Error::params("missing faces"))?;
+            empty(&p)?;
+            json!({"revision":session.revision(),"faces":session.asset_faces(&ids)?})
+        }
+        "query" if p["kind"] == "list_overrides" => {
+            p.as_object_mut().unwrap().remove("kind");
+            let target = take::<String>(&mut p, "target")?;
+            let offset = take::<usize>(&mut p, "offset")?.unwrap_or_default();
+            let limit = take::<usize>(&mut p, "limit")?.unwrap_or(8);
+            empty(&p)?;
+            session.list_overrides(target.as_deref(), offset, limit)?
+        }
         "query" => json!(session.query(serde_json::from_value(p)?)?),
+        "scatter_surface" => json!(
+            session
+                .scatter_surface(serde_json::from_value(p)?)
+                .map_err(invalid_params)?
+        ),
+        "sample_path" => json!(
+            session
+                .sample_path(serde_json::from_value(p)?)
+                .map_err(invalid_params)?
+        ),
+        "check" if session.has_asset() => {
+            let details = take::<bool>(&mut p, "details")?.unwrap_or(false);
+            let options =
+                take::<polykeel_engine::asset::Options>(&mut p, "review")?.unwrap_or_default();
+            empty(&p)?;
+            session.check_asset(&options, details)?
+        }
         "check" => json!(session.check(serde_json::from_value(p)?)?),
         "patch" => patch(session, p, dir)?,
+        "inspect" if session.has_asset() => {
+            let preview =
+                take::<polykeel_engine::asset::Preview>(&mut p, "preview")?.unwrap_or_default();
+            let out = take::<PathBuf>(&mut p, "out_dir")?
+                .ok_or_else(|| Error::params("out_dir is required"))?;
+            empty(&p)?;
+            let base = std::env::current_dir().map_err(|e| Error::params(e.to_string()))?;
+            json!(session.inspect_asset(preview, &base, &out)?)
+        }
         "inspect" => {
             let out = take::<PathBuf>(&mut p, "out_dir")?;
             let request = body(p)?;
@@ -165,13 +279,13 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             {
                 let c: CompactCaptureRequest = serde_json::from_value(request)?;
                 if let Some(id) = &c.s
-                    && id != &session.document()?.scene_id
+                    && session.status().scene_id.as_ref() != Some(id)
                 {
                     return Err(Error::params("capture scene_id mismatch"));
                 }
                 lower_compact_capture(c).map_err(invalid_params)?
             } else {
-                InspectRequest::parse_json(&request.to_string()).map_err(invalid_params)?
+                InspectRequest::from_value(request).map_err(invalid_params)?
             };
             json!(session.inspect(req, out.as_deref().unwrap_or(dir))?)
         }
@@ -184,6 +298,26 @@ fn dispatch(session: &mut Session, method: &str, mut p: Value, dir: &Path) -> Re
             }
             if p.get("output_dir").is_none() {
                 return Err(Error::params("out_dir is required"));
+            }
+            if p["format"] == "scene" {
+                let out = take::<PathBuf>(&mut p, "output_dir")?.unwrap();
+                p.as_object_mut().unwrap().remove("format");
+                if take::<Revision>(&mut p, "revision")?.is_some_and(|r| r != session.revision()) {
+                    return Err(conflict("stale scene revision"));
+                }
+                empty(&p)?;
+                session.document()?;
+                let files = super::agent::save_scene(session, &out)?;
+                return Ok(
+                    json!({"revision":session.revision(),"scene":out.join("scene.json"),"files":files}),
+                );
+            }
+            if p["format"] == "buffers" {
+                let out = take::<PathBuf>(&mut p, "output_dir")?
+                    .ok_or_else(|| Error::params("out_dir is required"))?;
+                p.as_object_mut().unwrap().remove("format");
+                empty(&p)?;
+                return Ok(json!(session.save_indexed(&out)?));
             }
             let req: CompileRequest = serde_json::from_value(p)?;
             json!(session.compile(req)?)
@@ -265,13 +399,28 @@ fn patch(session: &mut Session, mut p: Value, dir: &Path) -> Result<Value> {
         }
         session.expand_compact(&compact)?
     } else {
-        PatchRequest::parse_json(&request.to_string()).map_err(invalid_params)?
+        PatchRequest::from_value(request).map_err(invalid_params)?
     };
     if !expand && !dry {
         return Ok(json!(session.patch(req, dir)?));
     }
     if req.base_revision != session.revision() {
         return Err(conflict("stale patch revision"));
+    }
+    if session.is_indexed() {
+        let report = session.preview_indexed(&req)?;
+        if !dry {
+            return Ok(json!(req));
+        }
+        let mut result = json!(report);
+        result["new_revision"] = json!(session.revision());
+        result["applied"] = json!(false);
+        result["would_apply"] = json!(true);
+        result["dry_run"] = json!(true);
+        if expand {
+            result["expanded"] = json!(req);
+        }
+        return Ok(result);
     }
     req.validate_references(session.document()?)?;
     if !dry {
@@ -300,12 +449,5 @@ fn patch(session: &mut Session, mut p: Value, dir: &Path) -> Result<Value> {
 }
 
 fn preview(session: &Session) -> Result<Session> {
-    let mut scratch = Session::new();
-    scratch.load_inline(
-        session.document()?.clone(),
-        Some(session.base_dir().into()),
-        false,
-        None,
-    )?;
-    Ok(scratch)
+    Ok(session.preview_session()?)
 }

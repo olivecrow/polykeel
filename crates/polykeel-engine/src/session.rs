@@ -1,5 +1,39 @@
 use super::*;
 use polykeel_render::HeadlessRenderer;
+/// Optional features common to file jobs and warm sessions.
+pub const MODELING_FEATURES: &[&str] = &[
+    "nested_prefabs",
+    "indexed_mesh",
+    "check_asset",
+    "face_visibility",
+    "visibility_sampling",
+    "automatic_visibility",
+    "inspect_asset",
+    "loft_preserve_samples",
+    "subdivide_selected",
+    "curve_deform",
+    "project_vertices",
+    "grow_faces",
+    "bridge_loops",
+    "bisect",
+    "legacy_snapshot",
+    "height_stamp",
+    "soft_move",
+    "geodesic",
+    "smooth_subdivision",
+    "look_at",
+    "asset_isolation",
+    "penetration",
+    "lod_deviation",
+    "metadata",
+    "transfer_surface",
+    "cleanup",
+    "loop_cut",
+    "bend",
+    "taper",
+    "twist",
+];
+
 #[derive(Clone, Debug, Serialize)]
 pub struct DescribeReport {
     pub version: &'static str,
@@ -65,6 +99,8 @@ pub struct PartInfo {
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct QueryResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexed: Option<IndexedInfo>,
     pub revision: Revision,
     pub review_revision: ReviewRevision,
     pub parts: Vec<PartInfo>,
@@ -83,6 +119,8 @@ pub(crate) struct Snapshot {
 }
 #[derive(Default)]
 pub struct Session {
+    pub(crate) asset: Option<asset::Asset>,
+    pub(crate) indexed: Option<indexed::IndexedPart>,
     pub(crate) doc: Option<Arc<SceneDocument>>,
     pub(crate) inputs: eval::Inputs,
     pub(crate) revision: Revision,
@@ -96,6 +134,7 @@ pub struct Session {
     pub(crate) previous: Option<Snapshot>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) renderer: Option<HeadlessRenderer>,
+    pub(crate) scene_frames: frames::Frames<(Revision, ReviewRevision, [u8; 32], usize)>,
 }
 impl Session {
     pub fn new() -> Self {
@@ -108,19 +147,26 @@ impl Session {
             version: env!("CARGO_PKG_VERSION"),
             schema_version: 1,
             gpu_initialized: self.renderer.is_some(),
-            capabilities: vec![
-                "build",
-                "query",
-                "patch",
-                "compact",
-                "review",
-                "check",
-                "inspect",
-                "compile",
-                "checkpoint",
-                "uv_handoff",
-                "bake_handoff",
-            ],
+            capabilities: MODELING_FEATURES
+                .iter()
+                .copied()
+                .chain([
+                    "build",
+                    "query",
+                    "sample_path",
+                    "scatter_surface",
+                    "patch",
+                    "compact",
+                    "review",
+                    "check",
+                    "inspect",
+                    "load_preview",
+                    "compile",
+                    "checkpoint",
+                    "uv_handoff",
+                    "bake_handoff",
+                ])
+                .collect(),
             presets: vec![
                 Quick384,
                 Vision512,
@@ -154,7 +200,12 @@ impl Session {
     }
     pub fn status(&self) -> SessionStatus {
         SessionStatus {
-            scene_id: self.doc.as_ref().map(|d| d.scene_id.clone()),
+            scene_id: self
+                .doc
+                .as_ref()
+                .map(|d| d.scene_id.clone())
+                .or_else(|| self.indexed.as_ref().map(|p| p.id.to_string()))
+                .or_else(|| self.asset.as_ref().map(|_| "asset".into())),
             revision: self.revision,
             review_revision: self.review_revision(),
             gpu_initialized: self.renderer.is_some(),
@@ -203,10 +254,9 @@ impl Session {
     /// Provide a read-only virtual resource, with the same path resolution as a file.
     pub fn register_reference(&mut self, path: impl AsRef<Path>, source: impl AsRef<[u8]>) {
         let path = path.as_ref();
-        self.inputs.files.insert(
-            path.canonicalize().unwrap_or_else(|_| path.to_owned()),
-            Arc::from(source.as_ref()),
-        );
+        self.inputs
+            .files
+            .insert(prefab::normalized(path), Arc::from(source.as_ref()));
     }
     pub fn load_path(
         &mut self,
@@ -223,14 +273,13 @@ impl Session {
             base_revision,
         )
     }
-    pub fn load_inline(
-        &mut self,
-        doc: SceneDocument,
-        base_dir: Option<PathBuf>,
+    pub(crate) fn check_replace(
+        &self,
         replace: bool,
         base_revision: Option<Revision>,
-    ) -> Result<LoadResult> {
-        if (self.doc.is_some() && (!replace || base_revision != Some(self.revision)))
+    ) -> Result<()> {
+        if ((self.doc.is_some() || self.indexed.is_some() || self.asset.is_some())
+            && (!replace || base_revision != Some(self.revision)))
             || base_revision.is_some_and(|r| r != self.revision)
         {
             return Err(error(
@@ -238,6 +287,46 @@ impl Session {
                 "replace requires current base_revision",
             ));
         }
+        Ok(())
+    }
+
+    pub fn load_inline(
+        &mut self,
+        doc: SceneDocument,
+        base_dir: Option<PathBuf>,
+        replace: bool,
+        base_revision: Option<Revision>,
+    ) -> Result<LoadResult> {
+        doc.require_modeling_scope()?;
+        self.load_document(doc, base_dir, replace, base_revision, false)
+    }
+
+    /// Compatibility reader. Only saved documents, never inline authoring.
+    pub fn load_legacy_path(
+        &mut self,
+        path: &Path,
+        replace: bool,
+        base_revision: Option<Revision>,
+    ) -> Result<LoadResult> {
+        let path = path.canonicalize().map_err(invalid)?;
+        let doc = SceneDocument::parse_json(std::str::from_utf8(&read(&path)?).map_err(invalid)?)?;
+        self.load_document(
+            doc,
+            path.parent().map(Path::to_owned),
+            replace,
+            base_revision,
+            true,
+        )
+    }
+    fn load_document(
+        &mut self,
+        doc: SceneDocument,
+        base_dir: Option<PathBuf>,
+        replace: bool,
+        base_revision: Option<Revision>,
+        legacy_snapshot: bool,
+    ) -> Result<LoadResult> {
+        self.check_replace(replace, base_revision)?;
         doc.validate_references()?;
         let base = match base_dir {
             Some(b) => b.canonicalize().unwrap_or(b),
@@ -248,11 +337,16 @@ impl Session {
             scene_id: doc.scene_id.clone(),
             input_hash: doc.canonical_hash(),
             revision,
-            warnings: vec![],
+            warnings: if legacy_snapshot {
+                vec!["Read-only legacy snapshot. Export to a fresh directory.".into()]
+            } else {
+                vec![]
+            },
         };
         let files = std::mem::take(&mut self.inputs.files);
-        self.close_scene();
+        self.replace_subject();
         self.inputs = eval::Inputs {
+            legacy_snapshot,
             base,
             files,
             revision,
@@ -271,10 +365,14 @@ impl Session {
         Ok(result)
     }
     pub fn build(&mut self) -> Result<EvalSummary> {
+        if let Some(p) = &self.indexed {
+            return Ok(p.summary());
+        }
         let mut cache = self.cache.clone();
         let (world, s) = self.inputs.build(self.document()?, &mut cache)?;
         self.cache = cache;
         self.world = Some(Arc::new(world));
+        self.scene_frames = Default::default();
         self.last = Some(s.clone());
         Ok(s)
     }
@@ -293,10 +391,13 @@ impl Session {
         Ok(())
     }
     pub fn query(&mut self, req: QueryRequest) -> Result<QueryResult> {
-        self.document()?;
         if req.revision.is_some_and(|r| r != self.revision) {
             return Err(error(DiagnosticCode::RevisionConflict, "stale query"));
         }
+        if let Some(p) = &self.indexed {
+            return p.query(req, self.revision);
+        }
+        self.document()?;
         let mut out = QueryResult {
             revision: self.revision,
             review_revision: self.review_revision(),
@@ -328,14 +429,19 @@ impl Session {
         {
             let s = SnapshotTarget::parse(v)?;
             let (path, p) = world.resolve(&s.part, s.instance.as_ref())?;
-            let (domain, indices) = selector::snapshot(
-                &p.evaluated,
+            let (domain, indices) = selector::indexed_snapshot(
+                &p.selection_mesh,
+                &p.evaluated.provenance,
                 s.element
                     .as_ref()
                     .ok_or_else(|| invalid("missing snapshot element"))?,
             )?;
             out.selections.push(Selection {
-                edge_stats: EdgeSelectionStats::snapshot(&p.evaluated, domain, &indices)?,
+                edge_stats: if domain == SelectorDomain::Edge {
+                    EdgeSelectionStats::measure(&p.selection_mesh, &indices, DMat4::IDENTITY)?
+                } else {
+                    None
+                },
                 part: path,
                 domain,
                 indices,
@@ -391,6 +497,13 @@ impl Session {
             });
         }
         Ok(out)
+    }
+    /// Explicit close frees the device. A new subject in the same session
+    /// can reuse its pipelines, with no image or scene caches carried over.
+    pub(crate) fn replace_subject(&mut self) {
+        let renderer = self.renderer.take();
+        self.close_scene();
+        self.renderer = renderer;
     }
     pub fn close_scene(&mut self) {
         *self = Self::default();

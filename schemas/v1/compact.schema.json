@@ -42,8 +42,23 @@
           "additionalProperties": false
         },
         "where": {"$ref": "#/$defs/Where"},
+        "grow": {"$ref": "#/$defs/FaceGrowth"},
+        "nearest": {"$ref": "#/$defs/Vec3"},
         "guard": {"$ref": "#/$defs/Guard"},
         "extensions": {"$ref": "#/$defs/Extensions"}
+      },
+      "if": {"required": ["grow"]},
+      "then": {"properties": {"domain": {"const": "face"}}},
+      "additionalProperties": false
+    },
+    "FaceGrowth": {
+      "type": "object",
+      "properties": {
+        "steps": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Omit to flood the connected region."},
+        "max_angle_deg": {"type": "number", "minimum": 0, "maximum": 180},
+        "stop_at_material": {"type": "boolean", "default": false},
+        "stop_at_hard_edge": {"type": "boolean", "default": false},
+        "stop_at_uv_seam": {"type": "boolean", "default": false}
       },
       "additionalProperties": false
     },
@@ -105,6 +120,52 @@
       "oneOf": [
         {
           "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "island"},
+            "vertex": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "edge": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            "face": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+          },
+          "oneOf": [{"required": ["vertex"]}, {"required": ["edge"]}, {"required": ["face"]}],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "indices"],
+          "properties": {
+            "kind": {"const": "indices"},
+            "indices": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "minItems": 1, "uniqueItems": true}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "vertices"],
+          "properties": {
+            "kind": {"const": "endpoints"},
+            "vertices": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 4294967295}, "minItems": 2, "maxItems": 2, "uniqueItems": true}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "point", "radius"],
+          "properties": {
+            "kind": {"const": "near_point"},
+            "point": {"$ref": "#/$defs/Vec3"},
+            "radius": {"type": "number", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "count"],
+          "properties": {"kind": {"const": "sides"}, "count": {"type": "integer", "minimum": 3, "maximum": 4294967295}},
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
           "required": ["kind", "normal", "angle_deg"],
           "properties": {
             "kind": {"const": "normal_within"},
@@ -126,7 +187,7 @@
         {
           "type": "object",
           "required": ["kind"],
-          "properties": {"kind": {"enum": ["boundary", "convex", "concave"]}},
+          "properties": {"kind": {"enum": ["boundary", "convex", "concave", "loose", "all"]}},
           "additionalProperties": false
         },
         {
@@ -169,7 +230,8 @@
           "properties": {
             "kind": {"const": "bounds"},
             "bounds": {"$ref": "#/$defs/Bounds"},
-            "mode": {"type": "string", "enum": ["inside", "intersects"]}
+            "space": {"type": "string", "enum": ["local", "world"]},
+            "mode": {"type": "string", "enum": ["inside", "intersects", "center"]}
           },
           "additionalProperties": false
         },
@@ -322,16 +384,14 @@
       },
       "additionalProperties": false
     },
-    "TextureSlot": {"type": "string", "enum": ["albedo", "normal", "roughness", "metallic", "ao", "emissive", "opacity"]},
+    "TextureSlot": {"type": "string", "enum": ["albedo"]},
     "TextureBinding": {
       "type": "object",
       "properties": {
         "resource": {"$ref": "#/$defs/Id"},
         "uri": {"type": "string", "minLength": 1},
-        "color_space": {"type": "string", "enum": ["srgb", "linear"]},
-        "normal_convention": {"type": "string", "enum": ["opengl_y_plus", "directx_y_minus"]},
+        "color_space": {"const":"srgb"},
         "uv_channel": {"$ref": "#/$defs/Id"},
-        "channel_select": {"type": "string", "enum": ["r", "g", "b", "a", "rgb", "rgba"]},
         "sampler": {"$ref": "#/$defs/Sampler"},
         "extensions": {"$ref": "#/$defs/Extensions"}
       },
@@ -341,52 +401,13 @@
         {"required": ["uri"], "properties": {"uri": {}}}
       ]
     },
-    "UvTransform": {
-      "type": "object",
-      "properties": {
-        "channel": {"$ref": "#/$defs/Id"},
-        "scale": {"type": "array", "items": {"type": "number", "not": {"const": 0}}, "minItems": 2, "maxItems": 2},
-        "offset": {"$ref": "#/$defs/Vec2"},
-        "rotate_deg": {"type": "number"},
-        "flip_u": {"type": "boolean"},
-        "flip_v": {"type": "boolean"},
-        "pivot": {"$ref": "#/$defs/Vec2"}
-      },
-      "additionalProperties": false,
-      "anyOf": [
-        {"required": ["scale"], "properties": {"scale": {}}},
-        {"required": ["offset"], "properties": {"offset": {}}},
-        {"required": ["rotate_deg"], "properties": {"rotate_deg": {}}},
-        {"required": ["flip_u"], "properties": {"flip_u": {}}},
-        {"required": ["flip_v"], "properties": {"flip_v": {}}}
-      ]
-    },
-    "UvProject": {
-      "type": "object",
-      "required": ["channel", "method", "output"],
-      "properties": {
-        "channel": {"$ref": "#/$defs/Id"},
-        "method": {"type": "string", "enum": ["planar", "box", "cylindrical", "spherical", "world_tiled"]},
-        "tile_size": {
-          "oneOf": [
-            {"type": "number", "exclusiveMinimum": 0},
-            {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}, "minItems": 2, "maxItems": 2}
-          ]
-        },
-        "origin": {"$ref": "#/$defs/Vec3"},
-        "axis": {"oneOf": [{"$ref": "#/$defs/Axis"}, {"$ref": "#/$defs/Direction"}]},
-        "rotate_deg": {"type": "number"},
-        "space": {"type": "string", "enum": ["local", "world"]},
-        "output": {"type": "string", "enum": ["authored", "preview"]}
-      },
-      "additionalProperties": false
-    },
     "ResponseMode": {"type": "string", "enum": ["compact", "full"], "default": "compact"},
     "CaptureTarget": {
       "oneOf": [
         {"$ref": "#/$defs/SnapshotTarget"},
         {"$ref": "#/$defs/ElementRef"},
-        {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/[A-Za-z_][A-Za-z0-9_.-]*)+$"},
+        {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:/[A-Za-z_][A-Za-z0-9_.-]*)*$"}, "minItems": 1, "uniqueItems": true},
         {"$ref": "#/$defs/Selector"},
         {"$ref": "#/$defs/AnchorRef"},
         {"$ref": "#/$defs/Bounds"},
@@ -441,6 +462,7 @@
       "properties": {
         "target": {"$ref": "#/$defs/CaptureTarget"},
         "dir": {"$ref": "#/$defs/CaptureDirection"},
+        "look_at": {"$ref":"#/$defs/Vec3"},
         "direction": {"$ref": "#/$defs/CaptureDirection"},
         "preset": {"$ref": "#/$defs/CapturePreset"},
         "size": {"$ref": "#/$defs/CaptureSize"},
@@ -475,6 +497,7 @@
         "s": {"$ref": "#/$defs/Id"},
         "target": {"$ref": "#/$defs/CaptureTarget"},
         "dir": {"$ref": "#/$defs/CaptureDirection"},
+        "look_at": {"$ref":"#/$defs/Vec3"},
         "direction": {"$ref": "#/$defs/CaptureDirection"},
         "preset": {"$ref": "#/$defs/CapturePreset"},
         "size": {"$ref": "#/$defs/CaptureSize"},
@@ -635,60 +658,6 @@
             {"$ref": "#/$defs/Id"},
             {"$ref": "#/$defs/TextureSlot"},
             {"oneOf": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/TextureBinding"}]}
-          ],
-          "items": false,
-          "minItems": 4,
-          "maxItems": 4
-        },
-        {
-          "type": "array",
-          "prefixItems": [{"const": "uv_project"}, {"$ref": "#/$defs/Id"}, {"$ref": "#/$defs/UvProject"}],
-          "items": false,
-          "minItems": 3,
-          "maxItems": 3
-        },
-        {
-          "type": "array",
-          "prefixItems": [
-            {"const": "uv_project"},
-            {"$ref": "#/$defs/Id"},
-            {"$ref": "#/$defs/Id"},
-            {"type": "string", "enum": ["planar", "box", "cylindrical", "spherical", "world_tiled"]}
-          ],
-          "items": false,
-          "minItems": 4,
-          "maxItems": 4
-        },
-        {
-          "type": "array",
-          "prefixItems": [
-            {"const": "uv_project"},
-            {"$ref": "#/$defs/Id"},
-            {"$ref": "#/$defs/Id"},
-            {"type": "string", "enum": ["planar", "box", "cylindrical", "spherical", "world_tiled"]},
-            {
-              "oneOf": [
-                {"type": "number", "exclusiveMinimum": 0},
-                {
-                  "type": "array",
-                  "items": {"type": "number", "exclusiveMinimum": 0},
-                  "minItems": 2,
-                  "maxItems": 2
-                }
-              ]
-            }
-          ],
-          "items": false,
-          "minItems": 5,
-          "maxItems": 5
-        },
-        {
-          "type": "array",
-          "prefixItems": [
-            {"const": "uv_transform"},
-            {"$ref": "#/$defs/Id"},
-            {"$ref": "#/$defs/Id"},
-            {"$ref": "#/$defs/UvTransform"}
           ],
           "items": false,
           "minItems": 4,

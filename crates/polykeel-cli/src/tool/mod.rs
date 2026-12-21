@@ -1,4 +1,5 @@
 //! Compact views of the same engine operations used by the native CLI and session.
+mod audit;
 mod patch;
 mod schema;
 
@@ -11,6 +12,9 @@ pub use schema::{describe, spec};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
+/// Bump together with the SDK when its required command contract changes.
+/// Release builds can have the same Cargo version across development revisions.
+pub const SDK_REVISION: u32 = 2;
 pub const NAME: &str = "polykeel";
 pub const OPS: &[&str] = &["build", "check", "patch", "inspect", "compile"];
 
@@ -34,6 +38,8 @@ fn native(err: crate::Error) -> Failure {
             | "OPERATION_ID_CONFLICT"
             | "CAGE_TOPOLOGY_MISMATCH"
             | "UV_REBIND_REQUIRED"
+            | "SELECTOR_GUARD_FAILED"
+            | "UV_MAPPING_AMBIGUOUS"
             | "ATTACHMENT_UNRESOLVED",
         ) => Failure::invalid(kind, err.message),
         (-32602, _) => Failure::invalid("INVALID_REQUEST", err.message),
@@ -52,25 +58,90 @@ pub fn execute(job: &Job, stage: Option<&Path>) -> Result<Report> {
     result
 }
 fn operate(session: &mut Session, job: &Job, stage: Option<&Path>) -> Result<Report> {
+    use polykeel_engine::asset::Input;
+    use serde::Deserialize;
+    let asset = if let Some(source) = &job.inline_asset {
+        Some(
+            Input::deserialize(source)
+                .map_err(|e| Failure::invalid("INVALID_REQUEST", e).at("inputs.asset"))?,
+        )
+    } else {
+        job.input("asset").map(|p| Input::File(p.to_owned()))
+    };
+    if let Some(asset) = asset {
+        if job.op == "inspect" {
+            let stage =
+                stage.ok_or_else(|| Failure::invalid("MISSING_FIELD", "output_dir is required"))?;
+            let preview = job
+                .params
+                .get("preview")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| Failure::invalid("INVALID_REQUEST", e).at("params.preview"))?
+                .unwrap_or_default();
+            session
+                .load_for_inspection(asset, &preview)
+                .map_err(|e| engine(e).at("inputs.asset"))?;
+            check_cancel()?;
+            let out = session
+                .inspect_asset(preview, &job.base_dir, &stage.join("views"))
+                .map_err(engine)?;
+            let mut report = Report::new(
+                json!({"images":out.paths.len(),"captures":"views/captures.json",
+                "adapter":out.adapter,"backend":out.backend,"warnings":out.warnings}),
+            );
+            report.files.push(("cameras", "views/captures.json".into()));
+            for path in out.paths {
+                report
+                    .files
+                    .push(("inspect", relative(stage, &json!(path))?));
+            }
+            return Ok(report);
+        }
+        session
+            .load_asset(asset, false, None)
+            .map_err(|e| engine(e).at("inputs.asset"))?;
+        check_cancel()?;
+        return audit::check_asset(session, job, stage);
+    }
+    if let Some(path) = job.input("glb") {
+        return audit::check_file(session, job, path, stage);
+    }
     let scene = job.input("scene").unwrap();
     let digest = if job.op == "patch" {
         Some(patch::guard(job, scene)?)
     } else {
         None
     };
-    session
-        .load_path(scene, false, None)
-        .map_err(|e| engine(e).at("inputs.scene"))?;
+    if job.op == "compile" && job.params["legacy_snapshot"] == true {
+        session.load_legacy_path(scene, false, None)
+    } else {
+        session.load_path(scene, false, None)
+    }
+    .map_err(|e| engine(e).at("inputs.scene"))?;
     check_cancel()?;
     match job.op.as_str() {
-        "build" => {
-            let v = serve::execute(session, "build", json!({}), Path::new(".")).map_err(native)?;
+        "build" if job.params.get("list_overrides").is_some() => {
+            let mut params = job.params["list_overrides"].clone();
+            params["kind"] = json!("list_overrides");
             Ok(Report::new(
-                json!({"revision":v["revision"],"parts":session.world().map_err(engine)?.parts.len(),
-                "vertices":v["total_vertices"],"triangles":v["total_triangles"]}),
+                serve::execute(session, "query", params, Path::new(".")).map_err(native)?,
             ))
         }
-        "check" => check(session, &job.params),
+        "build" => {
+            let v = serve::execute(session, "build", json!({}), Path::new(".")).map_err(native)?;
+            let mut result = json!({"revision":v["revision"],"parts":session.world().map_err(engine)?.parts.len(),
+                "vertices":v["total_vertices"],"triangles":v["total_triangles"]});
+            if v.get("edits").is_some() {
+                summarize(&v, "edits", "edits_total", &mut result);
+            }
+            if let Some(counts) = v.get("projection") {
+                result["projection"] = counts.clone();
+            }
+            Ok(Report::new(result))
+        }
+        "check" => check_scene(session, &job.params).map(|(report, _)| report),
         "patch" => patch::apply(session, job, stage, digest.unwrap()),
         "inspect" => inspect(session, job, stage.unwrap()),
         "compile" => compile(session, job, stage.unwrap()),
@@ -96,11 +167,23 @@ fn findings(v: &Value) -> Vec<Value> {
             Some("warning") => "warning",
             _ => "info",
         };
-        let key = (severity, d["code"].to_string(), d["parts"].to_string());
+        let key = (
+            severity,
+            d["code"].to_string(),
+            d["parts"].to_string(),
+            d["check_id"].to_string(),
+        );
         let (item, count) = groups.entry(key).or_insert_with(|| {
             let mut diag = json!({"code":d["code"],"severity":severity});
             if let Some(check) = d["check_id"].as_str() {
                 diag["check"] = json!(check)
+            }
+            // Keep the first measured witness when grouping like scene findings.
+            if d["measurement"]["depth_m"].is_number()
+                || d["measurement"]["silhouette_delta"].is_object()
+            {
+                diag["measurement"] = d["measurement"].clone();
+                diag["threshold"] = d["threshold"].clone();
             }
             summarize(d, "parts", "parts_total", &mut diag);
             (diag, 0usize)
@@ -112,7 +195,7 @@ fn findings(v: &Value) -> Vec<Value> {
     }
     groups.into_values().map(|(d, _)| d).collect()
 }
-fn check(session: &mut Session, p: &Value) -> Result<Report> {
+fn check_scene(session: &mut Session, p: &Value) -> Result<(Report, Value)> {
     let declared = &session.document().map_err(engine)?.checks;
     let ids = list(&p["checks"]);
     if ids
@@ -155,7 +238,7 @@ fn check(session: &mut Session, p: &Value) -> Result<Report> {
                 .any(|d| list(&p["reject_on"]).contains(&d["severity"])),
     );
     report.diagnostics = findings(&v);
-    Ok(report)
+    Ok((report, v))
 }
 fn relative(stage: &Path, v: &Value) -> Result<String> {
     let path = Path::new(v.as_str().unwrap_or_default());
@@ -176,17 +259,23 @@ fn inspect(session: &mut Session, job: &Job, stage: &Path) -> Result<Report> {
         req["crease_mask_channel"] = json!("crease")
     }
     let v = serve::execute(session, "inspect", req, stage).map_err(native)?;
-    let paths = list(&v["paths"]);
-    let mut report = Report::new(
-        json!({"target":job.params["target"],"width_px":v["width"],"height_px":v["height"],"images":paths.len()}),
-    );
+    let paths = list(&v["paths"])
+        .iter()
+        .map(|path| relative(stage, path))
+        .collect::<Result<Vec<_>>>()?;
+    let result = json!({"target":job.params["target"],"width_px":v["width"],"height_px":v["height"],"images":paths.len(),
+        "captures":"captures.json","paths":paths,"cameras":v["cameras"],"samples":v["samples"],"backend":v["backend"],"adapter":v["adapter"],"warnings":v["warnings"]});
+    std::fs::write(stage.join("captures.json"), result.to_string())?;
+    let mut report = Report::new(result);
     for path in paths {
-        report.files.push(("image", relative(stage, path)?))
+        report.files.push(("image", path));
     }
+    report.files.push(("cameras", "captures.json".into()));
     Ok(report)
 }
 fn compile(session: &mut Session, job: &Job, stage: &Path) -> Result<Report> {
     let mut req = job.params.clone();
+    req.as_object_mut().unwrap().remove("legacy_snapshot");
     req["output_dir"] = json!(stage);
     let v = serve::execute(session, "compile", req, stage).map_err(native)?;
     let mut report =

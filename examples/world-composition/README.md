@@ -15,7 +15,7 @@ The standalone CLI reads the files under `buildings/`. The integration tests rea
   "schema_version": 1,
   "scene_id": "Gatehouse",
   "workflow_stage": "detailed",
-  "materials": {"sandstone": {"base_color": [0.61, 0.39, 0.22, 1], "roughness": 0.92}},
+  "materials": {"sandstone": {"base_color": [0.61, 0.39, 0.22, 1]}},
   "nodes": {
     "opening": {"op": "profile", "outer": [[-3, 0], [-1.6, 0], [-1.6, 3.2], [1.6, 3.2], [1.6, 0], [3, 0], [3, 5], [-3, 5]]},
     "gate_low": {"op": "extrude", "profile": "opening", "depth": 2, "caps": "both"},
@@ -59,3 +59,5 @@ The standalone CLI reads the files under `buildings/`. The integration tests rea
   "parts": {"tower": {"geometry": "drum", "detail_tier": "rough"}}
 }
 ```
+
+[All features](../../docs/usage.md) · [Placement guide](../../docs/features/instances.md)

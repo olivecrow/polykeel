@@ -64,7 +64,7 @@ pub enum WireScope {
     Triangle,
     Selected,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WireConfig {
     pub enabled: bool,
     /// Normalized display sRGB, e.g. [1., 176./255., 32./255., 1.] for #FFB020.
@@ -85,7 +85,7 @@ impl Default for WireConfig {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum VisibilityFilter {
     #[default]
     Scene,
@@ -142,7 +142,7 @@ pub struct CameraSnapshot {
     pub views: Vec<CameraView>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CameraSpec {
     pub direction: CameraDirection,
     pub distance: Option<f64>,
@@ -166,7 +166,7 @@ impl Default for CameraSpec {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderConfig {
     pub preset: CapturePreset,
     pub mode: RenderMode,
@@ -174,12 +174,25 @@ pub struct RenderConfig {
     pub wire: WireConfig,
     pub visibility: VisibilityFilter,
     pub camera: CameraSpec,
+    /// Optional view center or subset to frame, retaining the full depth range.
+    pub target: Option<DVec3>,
+    pub focus: Option<polykeel_core::Aabb3>,
+    /// Camera-space direction from the subject to the studio key.
+    pub key_light: Option<DVec3>,
+    pub monochrome: bool,
+    pub corner_normals: bool,
     /// World-space positions resolved by the engine for this snapshot.
     pub highlight_vertices: Vec<DVec3>,
     pub highlight_edges: Vec<(DVec3, DVec3)>,
 }
 
 impl RenderConfig {
+    pub(crate) fn light(&self) -> DVec3 {
+        self.key_light
+            .unwrap_or(DVec3::new(-0.74, 0.95, 0.64))
+            .normalize()
+    }
+
     pub(crate) fn studio_shadows(&self) -> bool {
         self.preset == CapturePreset::Showcase1080
             && matches!(

@@ -7,4 +7,7 @@ rust-version.workspace = true
 [dependencies]
 polykeel-core.workspace = true
 blake3.workspace = true
+bytemuck.workspace = true
+rayon.workspace = true
+smallvec = "1.16"
 serde.workspace = true

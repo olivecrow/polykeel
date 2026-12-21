@@ -1,0 +1,32 @@
+{
+  "interface_version": 1,
+  "request_id": "edge_distance",
+  "inputs": {
+    "scene": "fold.json"
+  },
+  "output_dir": "moved",
+  "params": {
+    "ops": [
+      {
+        "op": "insert_modifier",
+        "part": "mesh",
+        "modifier": {
+          "id": "pull",
+          "enabled": true,
+          "kind": "soft_move",
+          "target": "mesh/v:0",
+          "translation": [
+            0,
+            0.1,
+            0
+          ],
+          "space": "local",
+          "radius": 0.2,
+          "falloff": 0.3,
+          "curve": "linear",
+          "distance_metric": "geodesic"
+        }
+      }
+    ]
+  }
+}

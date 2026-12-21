@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 523" width="912" height="523" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Median time for three independent geometry tasks. Bars start at zero.</title>
+  <desc id="desc">1,188 warm edits and queries  ·  20.48M triangles / PolyKeel core 2.562. 1,188 warm edits and queries  ·  20.48M triangles / Three.js 4.911. 1,188 warm edits and queries  ·  20.48M triangles / Blender BMesh 4.727. 12 PNG views  ·  Process start to exit / PolyKeel CLI 455.92. 12 PNG views  ·  Process start to exit / Three.js in Chrome 1,449.54. 12 PNG views  ·  Process start to exit / Blender Workbench 4,004.88. Python  ·  Load OBJ and return 64 faces / PolyKeel SDK 61.36. Python  ·  Load OBJ and return 64 faces / Trimesh 245.57</desc>
+  <rect x="0" y="0" width="912" height="523" rx="12" fill="#f5f8fc"/>
+  <text x="24" y="36" font-size="22" font-weight="700" fill="#102e43">PolyKeel  ·  SDK 2 build</text>
+  <text x="886" y="35" font-size="16" font-weight="500" fill="#36536c" text-anchor="end">Shorter is faster  ·  Separate scales</text>
+  <rect x="12" y="55" width="888" height="154" rx="8" fill="#ffffff"/>
+  <text x="26" y="82" font-size="18" font-weight="700" fill="#193e56">1,188 warm edits and queries  ·  20.48M triangles</text>
+  <text x="881" y="82" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–6 ms</text>
+  <text x="26" y="111" font-size="17" font-weight="700" fill="#005e50">PolyKeel core</text>
+  <rect x="262" y="96" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="96" width="206.24" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="111" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">2.562</text>
+  <text x="26" y="145" font-size="17" font-weight="400" fill="#203d54">Three.js</text>
+  <rect x="262" y="130" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="130" width="395.34" height="16" rx="2" fill="#415fae"/>
+  <text x="881" y="145" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">4.911</text>
+  <text x="26" y="179" font-size="17" font-weight="400" fill="#203d54">Blender BMesh</text>
+  <rect x="262" y="164" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="164" width="380.52" height="16" rx="2" fill="#99502a"/>
+  <text x="881" y="179" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">4.727</text>
+  <rect x="12" y="219" width="888" height="154" rx="8" fill="#ffffff"/>
+  <text x="26" y="246" font-size="18" font-weight="700" fill="#193e56">12 PNG views  ·  Process start to exit</text>
+  <text x="881" y="246" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–4,500 ms</text>
+  <text x="26" y="275" font-size="17" font-weight="700" fill="#005e50">PolyKeel CLI</text>
+  <rect x="262" y="260" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="260" width="48.94" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="275" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">455.92</text>
+  <text x="26" y="309" font-size="17" font-weight="400" fill="#203d54">Three.js in Chrome</text>
+  <rect x="262" y="294" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="294" width="155.58" height="16" rx="2" fill="#415fae"/>
+  <text x="881" y="309" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">1,449.54</text>
+  <text x="26" y="343" font-size="17" font-weight="400" fill="#203d54">Blender Workbench</text>
+  <rect x="262" y="328" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="328" width="429.86" height="16" rx="2" fill="#99502a"/>
+  <text x="881" y="343" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">4,004.88</text>
+  <rect x="12" y="383" width="888" height="120" rx="8" fill="#ffffff"/>
+  <text x="26" y="410" font-size="18" font-weight="700" fill="#193e56">Python  ·  Load OBJ and return 64 faces</text>
+  <text x="881" y="410" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–260 ms</text>
+  <text x="26" y="439" font-size="17" font-weight="700" fill="#005e50">PolyKeel SDK</text>
+  <rect x="262" y="424" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="424" width="113.99" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="439" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">61.36</text>
+  <text x="26" y="473" font-size="17" font-weight="400" fill="#203d54">Trimesh</text>
+  <rect x="262" y="458" width="483" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="262" y="458" width="456.19" height="16" rx="2" fill="#415fae"/>
+  <text x="881" y="473" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">245.57</text>
+</svg>

@@ -99,9 +99,7 @@
         0.19,
         0.09,
         1
-      ],
-      "metallic": 0.0,
-      "roughness": 0.5
+      ]
     },
     "bronze": {
       "base_color": [
@@ -109,9 +107,7 @@
         0.5,
         0.22,
         1
-      ],
-      "metallic": 0.8,
-      "roughness": 0.5
+      ]
     }
   },
   "resources": {

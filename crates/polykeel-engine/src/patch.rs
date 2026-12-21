@@ -46,14 +46,15 @@ fn insert(
     s.insert(i, m);
     Ok(())
 }
-fn apply(
+pub(crate) fn apply(
     doc: &mut SceneDocument,
     req: &PatchRequest,
-    inputs: &eval::Inputs,
+    inputs: &mut eval::Inputs,
     cache: &mut cache::Cache,
+    events: &mut prefab::Changes,
 ) -> Result<()> {
     use PatchOp::*;
-    for (i, op) in req.ops.iter().enumerate() {
+    for op in &req.ops {
         match op {
             SetParameter {
                 parameter, value, ..
@@ -156,6 +157,14 @@ fn apply(
                     .ok_or_else(|| invalid("unknown layer"))?
                     .enabled = *enabled
             }
+            Override { .. }
+            | ApplyOverride { .. }
+            | RevertOverride { .. }
+            | Unpack { .. }
+            | UnpackAll { .. }
+            | EditGroup { .. }
+            | MakeUnique { .. }
+            | CreateVariant { .. } => prefab::apply(doc, req, op, inputs, events)?,
             SetReference {
                 reference, value, ..
             } => {
@@ -255,23 +264,6 @@ fn apply(
                     return Err(invalid("channel is not attached"));
                 }
             }
-            UvProject { part: id, .. } | UvTransform { part: id, .. } => {
-                let mut value = serde_json::to_value(op).map_err(invalid)?;
-                let map = value.as_object_mut().unwrap();
-                map.remove("part");
-                let kind = map.remove("op").unwrap();
-                map.insert("kind".into(), kind);
-                map.insert(
-                    "id".into(),
-                    json!(format!("uv.{}.{}", req.base_revision.0, i)),
-                );
-                map.insert("enabled".into(), json!(true));
-                stack(part(doc, id)?).push(serde_json::from_value(value).map_err(invalid)?);
-            }
-            ResetUvTransform {
-                part: id, channel, ..
-            } => stack(part(doc, id)?)
-                .retain(|m| !matches!(m,ModifierDef::UvTransform{channel:c,..} if c==channel)),
             FreezeModifiers {
                 part,
                 through,
@@ -316,7 +308,31 @@ fn apply(
     doc.validate_references()
 }
 impl Session {
+    pub fn preview_session(&self) -> Result<Session> {
+        let mut copy = Session::new();
+        copy.load_inline(
+            self.document()?.clone(),
+            Some(self.inputs.base.clone()),
+            false,
+            None,
+        )?;
+        copy.inputs = self.inputs.clone();
+        copy.cache = self.cache.clone();
+        copy.world = self.world.clone();
+        Ok(copy)
+    }
     pub fn expand_compact(&self, req: &CompactPatchRequest) -> Result<PatchRequest> {
+        if self.is_indexed() {
+            let mut patch = lower_compact_patch(req)?;
+            for (i, op) in patch.ops.iter_mut().enumerate() {
+                if let PatchOp::InsertModifier { modifier, .. } = op {
+                    if let ModifierDef::SoftMove { id, .. } = modifier.as_mut() {
+                        *id = ModifierId::new(format!("soft_move.{}.{}", req.r.0, i))?;
+                    }
+                }
+            }
+            return Ok(patch);
+        }
         lower_compact_patch_in_scene(req, self.document()?)
     }
     pub fn patch_compact(
@@ -341,6 +357,11 @@ impl Session {
         Ok(result)
     }
     pub fn patch(&mut self, req: PatchRequest, artifact_dir: Option<&Path>) -> Result<PatchResult> {
+        if self.inputs.legacy_snapshot {
+            return Err(invalid(
+                "legacy snapshot is read-only. Export a separate GLB first",
+            ));
+        }
         let hash = req.canonical_hash();
         if let Some((prev, result)) = self.ops.get(&req.operation_id) {
             if *prev == hash {
@@ -360,13 +381,39 @@ impl Session {
         if req.schema_version != 1 || req.operation_id.is_empty() || req.ops.is_empty() {
             return Err(invalid("invalid patch envelope"));
         }
+        if self.indexed.is_some() {
+            let mut result = self.patch_indexed(&req, hash)?;
+            self.observe_patch(&mut result, req.inspect, artifact_dir);
+            self.ops.insert(req.operation_id, (hash, result.clone()));
+            return Ok(result);
+        }
         req.validate_references(self.document()?)?;
-        self.ensure()?;
-        let before = self.snapshot()?;
+        // A source edit can remove the target of a saved override. Recovery
+        // must work even when that previous revision can no longer be built.
+        let recovering = self.world.is_none()
+            && req
+                .ops
+                .iter()
+                .all(|op| matches!(op, PatchOp::RevertOverride { .. }));
+        let before = if recovering && self.ensure().is_err() {
+            Snapshot {
+                doc: self.doc.clone().unwrap(),
+                world: Arc::new(WorldAssembly::default()),
+                revision: self.revision,
+                diagnostics: self.diagnostics.clone(),
+            }
+        } else {
+            self.ensure()?;
+            self.snapshot()?
+        };
         let mut doc = (*before.doc).clone();
         let mut cache = self.cache.clone();
-        apply(&mut doc, &req, &self.inputs, &mut cache)?;
-        let (world, summary) = self.inputs.build(&doc, &mut cache)?;
+        let mut inputs = self.inputs.clone();
+        let mut changes = prefab::Changes::default();
+        apply(&mut doc, &req, &mut inputs, &mut cache, &mut changes)?;
+        let events = changes.finish(&inputs, &doc)?;
+        let (world, summary) = inputs.build(&doc, &mut cache)?;
+        inputs.guard_sources()?;
         let mut changed = BTreeSet::new();
         for id in doc.parts.keys().chain(before.doc.parts.keys()) {
             let p = world.parts.get(id.as_str());
@@ -380,7 +427,27 @@ impl Session {
             }
         }
         let revision = Revision(self.revision.0 + 1);
-        let affected = check::affected(&before, &doc, &world, &changed);
+        let mut affected = check::affected(&before, &doc, &world, &changed);
+        let mut paths = BTreeSet::new();
+        if !events.is_empty() {
+            // Include siblings affected by an Apply, also after a layer switch.
+            for (path, p) in before.world.parts.iter().chain(&world.parts) {
+                if !path.contains('/') {
+                    continue;
+                }
+                let old = before.world.parts.get(path);
+                let new = world.parts.get(path);
+                if !matches!((old,new),(Some(a),Some(b)) if a.geometry_hash==b.geometry_hash &&
+                    a.placed.transform==b.placed.transform && a.placed.tags==b.placed.tags &&
+                    a.placed.material_slot==b.placed.material_slot && a.material==b.material &&
+                    a.materials==b.materials && a.variant==b.variant && a.tier==b.tier)
+                {
+                    changed.insert(p.placed.key.part_id.clone());
+                    paths.insert(path);
+                }
+            }
+            affected.extend(doc.checks.keys().cloned());
+        }
         let mut result = PatchResult {
             schema_version: 1,
             scene_id: req.scene_id.clone(),
@@ -397,6 +464,34 @@ impl Session {
             artifacts: vec![],
             extensions: Extensions::new(),
         };
+        let compact_prefab = !events.is_empty() && req.response_mode == ResponseMode::Compact;
+        if !events.is_empty() {
+            if inputs
+                .sources
+                .keys()
+                .any(|k| !self.inputs.sources.contains_key(k))
+            {
+                result.extensions.insert("source_edits".into(), json!(true));
+            }
+            let mut events = events;
+            if compact_prefab && events.len() > 8 {
+                result
+                    .extensions
+                    .insert("prefab_total".into(), json!(events.len()));
+                events.truncate(8);
+            }
+            result
+                .extensions
+                .insert("prefab".into(), Value::Array(events));
+        }
+        if !summary.edits.is_empty() {
+            result
+                .extensions
+                .insert("edits".into(), json!(summary.edits));
+        }
+        if let Some(counts) = summary.projection {
+            result.extensions.insert("projection".into(), json!(counts));
+        }
         if let Some(v) = &req.validate {
             let mut validation = v.clone();
             if validation.scope == ValidationScope::Affected {
@@ -407,7 +502,7 @@ impl Session {
                 ids.retain(|id| affected.contains(id));
                 validation.checks = Some(ids);
             }
-            let report = check::run(&doc, &world, revision, &validation, &self.inputs, &cache)?;
+            let report = check::run(&doc, &world, revision, &validation, &inputs, &cache)?;
             result.diagnostics = report.diagnostics;
             if result
                 .diagnostics
@@ -434,7 +529,6 @@ impl Session {
             }
         }
         // PartId excludes '/', so keep placement paths separately from source IDs.
-        let mut paths = BTreeSet::new();
         for op in &req.ops {
             let (PatchOp::SetReference { reference, .. }
             | PatchOp::RemoveReference { reference, .. }) = op
@@ -460,9 +554,25 @@ impl Session {
         }
         result.changed_parts = changed.into_iter().collect();
         if !paths.is_empty() {
-            result
-                .extensions
-                .insert("invalidated_parts".into(), json!(paths));
+            let count = paths.len();
+            let limit = if compact_prefab && count > 8 {
+                result
+                    .extensions
+                    .insert("invalidated_total".into(), json!(count));
+                8
+            } else {
+                count
+            };
+            result.extensions.insert(
+                "invalidated_parts".into(),
+                Value::Array(
+                    paths
+                        .into_iter()
+                        .take(limit)
+                        .map(|path| json!(path))
+                        .collect(),
+                ),
+            );
         }
         let mut retained = before
             .diagnostics
@@ -489,15 +599,34 @@ impl Session {
         self.last = Some(summary);
         self.diagnostics = retained;
         self.revision = revision;
+        self.inputs = inputs;
         self.inputs.revision = revision;
-        // Observation follows the atomic commit. A failed capture never retries the mutation.
-        if let Some(inspect) = req.inspect {
-            match self.capture_request(inspect, artifact_dir) {
-                Ok(out) => result.artifacts = out.artifacts,
-                Err(e) => result.diagnostics.push(check::inspect_error(revision, e)),
-            }
-        }
+        self.observe_patch(&mut result, req.inspect, artifact_dir);
         self.ops.insert(req.operation_id, (hash, result.clone()));
         Ok(result)
+    }
+}
+
+impl Session {
+    // Observation follows the atomic commit. A failed capture never retries the mutation.
+    fn observe_patch(
+        &mut self,
+        result: &mut PatchResult,
+        inspect: Option<InspectRequest>,
+        artifact_dir: Option<&Path>,
+    ) {
+        if let Some(inspect) = inspect {
+            match self.capture_request(inspect, artifact_dir) {
+                Ok(out) => {
+                    result
+                        .extensions
+                        .insert("cameras".into(), json!(out.cameras));
+                    result.artifacts = out.artifacts;
+                }
+                Err(e) => result
+                    .diagnostics
+                    .push(check::inspect_error(self.revision, e)),
+            }
+        }
     }
 }

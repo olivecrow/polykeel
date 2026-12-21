@@ -1,0 +1,10 @@
+{
+  "interface_version": 1,
+  "request_id": "automatic-visibility",
+  "inputs": {"asset": "fixture.json"},
+  "params": {"review": {
+    "expected_components": [["body"], ["tip"]],
+    "allowed_contacts": [{"groups":["body", "tip"],"required":true,"bounds":{"min":[0.19,0.19,0.19],"max":[0.61,0.61,0.61]}}],
+    "visibility": {"precision": "standard"}
+  }}
+}

@@ -1,4 +1,5 @@
 //! Typed geometric evidence. The engine binds checks to revisions and diagnostics.
+pub mod asset;
 pub mod contact;
 pub mod coplanar;
 pub mod floor_gap;
